@@ -123,8 +123,21 @@ irm https://flexaccessdev.github.io/ezvpn/install.ps1 | iex
 ```
 
 Specific releases, prereleases, and the Windows details are in
-[Install ezvpn](https://flexaccess.dev/ezvpn/server#install). Client keys are
-made with [`flexaccess-keys`](https://github.com/flexaccessdev/flexaccess-keys).
+[Install ezvpn](https://flexaccess.dev/ezvpn/server#install).
+
+CLI client keys are made with
+[`flexaccess-keys`](https://github.com/flexaccessdev/flexaccess-keys); the apps
+generate their own. Install it on each client, then generate a key and print
+the public entry to add to the server's `authorized_keys`:
+
+```bash
+curl -sSL https://flexaccessdev.github.io/flexaccess-keys/install.sh | bash   # Linux, macOS
+irm https://flexaccessdev.github.io/flexaccess-keys/install.ps1 | iex          # Windows PowerShell
+
+flexaccess-keys generate-auth-key "alice laptop" -o client.key
+flexaccess-keys show-auth-key --private-key-file client.key
+#   → ed25519-pub:… alice laptop
+```
 
 ## Documentation
 
