@@ -1605,7 +1605,8 @@ impl BypassRouteManager {
     /// User-visible caveat: the pinned address is reachable only over the
     /// underlay, not through the VPN, so a resource on that same host must be
     /// addressed by its VPN-internal IP. Documented in `docs/Architecture.md`
-    /// ("Underlay Bypass Routes") and the README "Routing" section.
+    /// ("Underlay Bypass Routes") and the user guide,
+    /// https://flexaccess.dev/ezvpn/cli#bypass-routes.
     async fn update(&mut self, required_ips: HashSet<IpAddr>) {
         // Only bypass iroh peer IPs that a VPN route would otherwise capture.
         // An IP outside every VPN route prefix is already routed correctly by

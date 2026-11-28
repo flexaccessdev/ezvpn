@@ -504,7 +504,8 @@ address (e.g. an egress-only IPv6) is reachable through the tunnel on *any other
 host but **not** on the VPN server, where it is pinned to the underlay. This
 asymmetry reads as a bug but is expected — the server's address doubles as the
 tunnel underlay endpoint, so reach the server by its VPN-internal subnet IP
-instead. This is documented for end users in the README "Routing" section.
+instead. This is documented for end users in
+[Bypass routes for the tunnel's own traffic](https://flexaccess.dev/ezvpn/cli#bypass-routes).
 
 ### Server Address Publication
 

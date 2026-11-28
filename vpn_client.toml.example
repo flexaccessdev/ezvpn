@@ -147,9 +147,10 @@ server_node_id = "changeme"
 # choice and is not separately configurable: ON with the default relays, so the
 # client resolves the server's home relay by endpoint ID; OFF with custom
 # relays, so nothing is resolved from public iroh infrastructure and the relay
-# URLs above are what reach the server. It is NOT real/VPN DNS. See "Relay and
-# Address Lookup" in README.md and https://github.com/flexaccessdev/flexaccess-iroh/tree/main/docs
-# for the full design.
+# URLs above are what reach the server. It is NOT real/VPN DNS. See "Relays and
+# address lookup" at https://flexaccess.dev/ezvpn/server#relays and
+# https://github.com/flexaccessdev/flexaccess-iroh/tree/main/docs for the full
+# design. For split DNS see https://flexaccess.dev/ezvpn/cli#split-dns.
 
 # ============================================================================
 # Excluded Direct Paths (optional)

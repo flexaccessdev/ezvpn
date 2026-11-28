@@ -138,7 +138,8 @@ Only the static handshake-time set is used; dynamic mid-session address updates
 are not handled (re-applying `NEPacketTunnelNetworkSettings` mid-session is
 disruptive).
 
-**Caveat** (same as desktop — see the README "Routing" section and
+**Caveat** (same as desktop — see
+[Bypass routes](https://flexaccess.dev/ezvpn/cli#bypass-routes) and
 `docs/Architecture.md`): a bypassed server underlay IP is reachable only over the
 underlay while connected. To reach the server *through* the tunnel, use its
 VPN-internal gateway IP, not the public address that doubles as the transport
