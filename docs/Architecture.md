@@ -32,9 +32,11 @@ Three design principles shape the architecture:
   a permanent VPN bridging two sites with stable subnets, WireGuard is the
   right tool. The README's "Deployment Model" section has the comparison.
 - **Single responsibility: tunneling only.** Firewall, forwarding/NAT, and DNS
-  configuration are managed outside the VPN connector. The iOS app's in-app
-  split DNS is the one deliberate exception, added because applying DNS inside
-  the tunnel is the only way to accomplish it on iOS.
+  configuration are managed outside the VPN connector. The mobile apps' split
+  DNS is the one deliberate exception: iOS applies it in-app
+  (`NEDNSSettings`) because that is the only way to accomplish it there, and
+  Android forwards DNS in-tunnel (see "Android Split DNS" below) because the
+  platform has no per-domain DNS for VPNs at all.
 
 Anonymity is not a design goal. iroh's relay/discovery infrastructure can
 observe connection metadata when it is used for signaling or for carrying
