@@ -15,9 +15,11 @@ The user guides live on [flexaccess.dev](https://flexaccess.dev/ezvpn/); see
 > [!WARNING]
 > While `ezvpn` remains in the `0.0.x` series, there is no backward
 > compatibility between protocol versions. A client and a server work together
-> when they speak the same protocol version (`VPN_PROTOCOL_VERSION` in
-> `src/tunnel/signaling.rs`, also the number in the `ezvpn/<n>` ALPN), whatever
-> their release numbers; the release number itself is never compared. Keep both
+> when they speak the same protocol version, whatever their release numbers;
+> the release number itself is never compared. `ezvpn --version` prints it
+> (`ezvpn 0.0.77 (protocol 8)`), and the apps show it next to the core version
+> (`core 0.0.77 · protocol 8`). In the source it is `VPN_PROTOCOL_VERSION` in
+> `src/tunnel/signaling.rs`, also the number in the `ezvpn/<n>` ALPN. Keep both
 > ends on the same core release; what to do when an upgrade changes the
 > protocol is in
 > [Upgrade both ends together](https://flexaccess.dev/ezvpn/server#upgrades).

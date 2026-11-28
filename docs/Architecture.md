@@ -620,10 +620,10 @@ and the routing table already reveal locally.
 
 #### ALPN and Protocol Versioning
 
-There are two independent version numbers, checked at two different layers:
+The protocol version is checked at two different layers. Both checks use the one number `VPN_PROTOCOL_VERSION` in `src/tunnel/signaling.rs`. The ALPN string and the user-facing version string are both built from it, so nothing can drift. `ezvpn --version` and the startup log print it after the package version (`0.0.77 (protocol 8)`). The C FFI exposes it as `ezvpn_protocol_version()` and JNI as `EzvpnNative.protocolVersion()`, which the apps show next to the core version, so the user can check that a client and a server match.
 
-- **ALPN/format version** — the advertised ALPN is the fixed value `ezvpn/8`, where `8` is the ALPN/format version (kept in lockstep with the wire protocol version). A peer whose ALPN does not match exactly (e.g. the token-authenticated `ezvpn/7`, the reliable-stream `ezvpn/6`, or the token-bearing `ezvpn/4/<token>` of older builds) is rejected during QUIC ALPN negotiation, before any application streams are opened. It carries no embedded secret; access control rests on the server's iroh endpoint identity and the client's authentication keypair.
-- **Wire protocol version** — `VPN_PROTOCOL_VERSION` (currently `8`) is carried inside the application handshake and is independent of the ALPN version. A peer that negotiates a matching ALPN but sends a mismatched wire protocol version is rejected during the handshake exchange, not during QUIC negotiation. The version check runs **before** authentication, so a pre-migration (token-bearing) peer is turned away at the version gate rather than failing credential validation.
+- **ALPN/format version** — the advertised ALPN is the fixed value `ezvpn/8`, where `8` is the protocol version. A peer whose ALPN does not match exactly (e.g. the token-authenticated `ezvpn/7`, the reliable-stream `ezvpn/6`, or the token-bearing `ezvpn/4/<token>` of older builds) is rejected during QUIC ALPN negotiation, before any application streams are opened. It carries no embedded secret; access control rests on the server's iroh endpoint identity and the client's authentication keypair.
+- **Wire protocol version** — `VPN_PROTOCOL_VERSION` (currently `8`) is also carried inside the application handshake. A peer that negotiates a matching ALPN but sends a mismatched wire protocol version is rejected during the handshake exchange, not during QUIC negotiation. The version check runs **before** authentication, so a pre-migration (token-bearing) peer is turned away at the version gate rather than failing credential validation.
 
 #### Client Authentication
 

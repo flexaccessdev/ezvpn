@@ -241,6 +241,17 @@ pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_init<'caller>(
         .resolve::<ThrowIllegalState>()
 }
 
+/// `protocolVersion(): Int` — the VPN protocol version this library speaks
+/// (`ezvpn_protocol_version`), shown next to the core version so the user can
+/// match it against the server's `ezvpn --version`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_protocolVersion<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+) -> jint {
+    jint::from(crate::tunnel::signaling::VPN_PROTOCOL_VERSION)
+}
+
 /// `generateClientKey(): String` — the
 /// `{"created":…,"public_key":…,"secret_key":…}` document.
 #[unsafe(no_mangle)]

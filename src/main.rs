@@ -46,7 +46,7 @@ use ezvpn::tunnel::{VpnClient, VpnServer};
 
 #[derive(Parser)]
 #[command(name = "ezvpn")]
-#[command(version)]
+#[command(version = ezvpn::tunnel::signaling::VERSION_WITH_PROTOCOL)]
 #[command(about = "IP-over-QUIC VPN tunnel via iroh P2P")]
 struct Args {
     #[command(subcommand)]
@@ -326,9 +326,14 @@ fn resolve_client_config(
     }
 }
 
-/// Log the binary name and version at tunnel startup (server/client only).
+/// Log the binary name, version and protocol at tunnel startup (server/client
+/// only).
 fn log_version() {
-    log::info!("{} v{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+    log::info!(
+        "{} v{}",
+        env!("CARGO_PKG_NAME"),
+        ezvpn::tunnel::signaling::VERSION_WITH_PROTOCOL
+    );
 }
 
 /// Install the global logger. Must be called exactly once per process; for the
