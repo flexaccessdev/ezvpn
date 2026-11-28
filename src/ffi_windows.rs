@@ -222,6 +222,14 @@ pub extern "C" fn ezvpn_init_logging() {
     let _ = crate::logging::try_init();
 }
 
+/// The VPN protocol version this library speaks ([`crate::tunnel::signaling::VPN_PROTOCOL_VERSION`]),
+/// for the app to show next to the core version: a client connects to a server
+/// only when the two numbers match, which `ezvpn --version` prints server-side.
+#[unsafe(no_mangle)]
+pub extern "C" fn ezvpn_protocol_version() -> u16 {
+    crate::tunnel::signaling::VPN_PROTOCOL_VERSION
+}
+
 /// Generate a fresh client authentication keypair. Writes
 /// `{"created":"<UTC>","public_key":"ed25519-pub:...","secret_key":"ed25519-sec:..."}`
 /// to `out_buf`. The GUI stores the secret key and shows the public key (never a

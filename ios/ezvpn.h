@@ -38,6 +38,14 @@ typedef struct EzvpnHandle EzvpnHandle;
 void ezvpn_init_logging(void);
 
 /*
+ * The VPN protocol version this library speaks. A client connects to a server
+ * only when the two match; show it next to the core version so the user can
+ * compare it with what `ezvpn --version` prints on the server, e.g.
+ * "0.0.77 (protocol 8)".
+ */
+uint16_t ezvpn_protocol_version(void);
+
+/*
  * Generate a fresh client authentication keypair.
  *
  * out_buf/out_len : caller buffer. On success receives

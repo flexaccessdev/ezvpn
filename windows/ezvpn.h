@@ -34,6 +34,7 @@
 #define EZVPN_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -73,6 +74,14 @@ typedef void (*ezvpn_event_cb)(void *ctx, int event, const char *message);
  * "info,iroh=warn,tracing=warn". Idempotent; safe to call more than once.
  */
 void ezvpn_init_logging(void);
+
+/*
+ * The VPN protocol version this library speaks. A client connects to a server
+ * only when the two match; show it next to the core version so the user can
+ * compare it with what `ezvpn --version` prints on the server, e.g.
+ * "0.0.77 (protocol 8)".
+ */
+uint16_t ezvpn_protocol_version(void);
 
 /*
  * Generate a fresh client authentication keypair.

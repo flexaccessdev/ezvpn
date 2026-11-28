@@ -11,6 +11,15 @@ use ipnet::{Ipv4Net, Ipv6Net};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+/// The protocol version as a bare literal, the one place the number is written:
+/// [`VPN_PROTOCOL_VERSION`], [`VPN_ALPN`] and [`VERSION_WITH_PROTOCOL`] are all
+/// spelled from it, so they cannot drift apart.
+macro_rules! vpn_protocol_version {
+    () => {
+        8
+    };
+}
+
 /// VPN protocol version.
 ///
 /// Version 8: the pre-shared auth token is replaced by an ed25519 public-key
@@ -25,18 +34,28 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 /// MTU and QUIC transport tuning remain fixed, WireGuard/Tailscale-style: the
 /// tunnel MTU is the protocol constant [`crate::config::VPN_MTU`], and the
 /// transport config is [`crate::transport::build_quic_transport_config`].
-pub const VPN_PROTOCOL_VERSION: u16 = 8;
+pub const VPN_PROTOCOL_VERSION: u16 = vpn_protocol_version!();
 
 /// Fixed ALPN protocol identifier for the VPN tunnel.
 ///
 /// A peer whose advertised ALPN does not match this exact value is rejected
 /// during QUIC ALPN negotiation, before any application streams are opened.
 ///
-/// The `8` is the ALPN/format version, kept in lockstep with
-/// [`VPN_PROTOCOL_VERSION`]: a peer advertising a different ALPN segment
+/// The trailing number is [`VPN_PROTOCOL_VERSION`]: a peer advertising a different ALPN segment
 /// (e.g. the token-authenticated `ezvpn/7` or the reliable-stream `ezvpn/6`)
 /// no longer matches and QUIC negotiation rejects it before the handshake.
-pub const VPN_ALPN: &[u8] = b"ezvpn/8";
+pub const VPN_ALPN: &[u8] = concat!("ezvpn/", vpn_protocol_version!()).as_bytes();
+
+/// The package version with the protocol it speaks, e.g. `0.0.77 (protocol 8)`:
+/// what `ezvpn --version` and the startup log print, so a user can compare a
+/// server and a client (CLI or app) at a glance. Releases interoperate exactly
+/// when the protocol numbers match, whatever their package versions.
+pub const VERSION_WITH_PROTOCOL: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (protocol ",
+    vpn_protocol_version!(),
+    ")"
+);
 
 /// Public-key credential of a client's [`VpnHandshake`] (see [`crate::auth`]).
 ///
@@ -638,6 +657,18 @@ mod tests {
         );
         dual.server_ip6 = None;
         assert!(!dual.is_valid(), "missing IPv6 gateway must be rejected");
+    }
+
+    #[test]
+    fn test_version_strings_carry_protocol_version() {
+        assert_eq!(VPN_ALPN, format!("ezvpn/{VPN_PROTOCOL_VERSION}").as_bytes());
+        assert_eq!(
+            VERSION_WITH_PROTOCOL,
+            format!(
+                "{} (protocol {VPN_PROTOCOL_VERSION})",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
     }
 
     #[test]
