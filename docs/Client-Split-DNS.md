@@ -27,6 +27,11 @@ generally also works as `<RESOLVER_IP>` without such a rule.
 > or via a DoT configuration profile off-VPN. See the
 > [ezvpn-apple](https://github.com/flexaccessdev/ezvpn-apple) README (Split DNS /
 > conditional forwarding).
+>
+> **Android** is not covered here either — Android has no per-domain DNS for
+> VPNs, so the ezvpn Android app forwards its match domains through an
+> in-tunnel forwarder in the Rust core. See
+> [Split DNS on Android](Android-App.md#split-dns-on-android).
 
 ## Windows 11
 

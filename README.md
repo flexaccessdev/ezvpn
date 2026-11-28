@@ -133,7 +133,10 @@ Use `ezvpn` when you need:
   IP and no VPN software on any of them
 - Access to a single machine behind NAT or CGNAT, at the server's VPN IP
 - Stable full-network routing between peers behind NAT
-- Cross-platform VPN connectivity on Linux, macOS, and Windows
+- Cross-platform VPN connectivity: the CLI on Linux, macOS, and Windows, and
+  native GUI clients for iOS/macOS, Android, and Windows (see
+  [Apple App](#apple-app), [Android App](#android-app),
+  [Windows App](#windows-app))
 - A WireGuard/OpenVPN remote-access alternative over iroh transport, with no
   port to open
 
