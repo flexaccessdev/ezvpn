@@ -216,7 +216,7 @@ A datagram can only carry a single ~MTU-sized packet, so no coalesced super-fram
 ### Throughput Design
 
 - **Bounded paced batch sends**: the client TUN reader (one call per batch of TUN reads, see below) and the server's per-client writers (one call per `recv_many` batch) queue datagrams through `send_datagram_batch` in `stream.rs`. One `try_send_many_datagrams` (the non-evicting batch queue carried by the noq and iroh forks) queues the longest prefix the send buffer holds and reports how many that was; when not even the next datagram fits, that datagram awaits `send_datagram_wait`, applying QUIC backpressure directly. The connection's state lock is shared with its driver, which holds it while it builds packets, so taking it once per run instead of several times per datagram keeps the producer from serializing against the driver (`max_datagram_size()` is likewise read once per batch). The evicting `send_many_datagrams` is never used: the send buffer charges each queued datagram its frame struct on top of its payload, so `datagram_send_buffer_space()`, exact for a single datagram, cannot size a run that is guaranteed to fit. The server TUN reader feeds a bounded queue per client and each independent writer drains it, preserving client isolation. Unguarded non-waiting sends are never used — they silently evict older queued datagrams while reporting success.
-- **Batched TUN reads**: the client TUN reader blocks for one packet, then drains what the TUN already has queued (`try_read_buf`, up to `DATAGRAM_SEND_BATCH` (64) datagrams) and sends the batch with one `send_datagram_batch`: one `max_datagram_size()` read and one send-buffer check per batch instead of three lock acquisitions per packet. On Linux a GSO super-frame fills a batch by itself; it matters on TUNs with no offload (macOS utun, Windows), which hand over one packet per read.
+- **Batched TUN reads**: the client TUN reader blocks for one packet, then drains what the TUN already has queued (`try_read_buf`, up to `DATAGRAM_SEND_BATCH` (64) datagrams) and sends the batch with one `send_datagram_batch`: one `max_datagram_size()` read and one send-buffer check per batch instead of three lock acquisitions per packet. On Linux a GSO super-frame fills a batch by itself; it matters on TUNs with no offload (macOS utun, Windows, Android), which hand over one packet per read.
 - **Batched datagram reads**: the client and server receive paths drain up to `DATAGRAM_READ_BATCH` (64) datagrams per `read_many_datagrams` call, one connection-lock acquisition per burst instead of per packet.
 - **Batched TUN writes**: the TUN writer drains up to `WRITE_BATCH_SIZE` (256) inbound packets per `recv_many` to amortize task wakeups, then coalesces same-flow runs into kernel GSO writes where supported.
 - **Datagram arena**: per-datagram `Bytes` are split off a long-lived 64 KB `BytesMut` (`copy_packet_to_arena`), so the allocator is hit once per arena chunk instead of once per datagram. Inbound datagrams arrive as owned `Bytes` from `read_many_datagrams` and cross the TUN-writer channel with no copy.
@@ -311,9 +311,26 @@ the kernel adds the prefix route for an `inet6` address. Clients use a host mask
 (see "Client Isolation"), so no client gets a subnet route.
 
 The GUI clients build on this same per-platform TUN/route code. On Apple the OS
-hands the extension a `utun` fd (`docs/Apple-App.md`); on Windows the native
-GUI P/Invokes `ezvpn.dll`, which drives the desktop `VpnClient` (wintun +
-`netsh`) in-process (`docs/Windows-App.md`).
+hands the extension a `utun` fd (`docs/Apple-App.md`); on Android the
+`VpnService` hands the core its `establish()`ed tun fd and owns routes/DNS
+itself (`docs/Android-App.md`); on Windows the native GUI P/Invokes
+`ezvpn.dll`, which drives the desktop `VpnClient` (wintun + `netsh`) in-process
+(`docs/Windows-App.md`).
+
+#### Android Split DNS (In-Tunnel Forwarder)
+
+Android's `VpnService` has no per-domain DNS: `addDnsServer` replaces the
+resolvers for every name, and an app cannot bind port 53. The Android app
+therefore implements match domains the way Tailscale's MagicDNS does: the VPN's
+DNS server is a proxy address routed into the tun (`198.18.0.53` /
+`fd7e:7a00:d45::53`), and the client data path (`src/tunnel/dns_proxy.rs`)
+intercepts UDP/53 to it, forwards matched names to the tunnel's resolvers
+(ordinary sockets — the OS routes them back through the tunnel) and everything
+else to the underlying network's resolvers through `protect()`ed sockets the
+service hands over, rewriting DNS ids per in-flight query and writing answers
+back into the tun. TCP SYNs to the proxy's 53/853 get a RST; oversized answers
+are truncated (TC). The hook is a `None` on every non-Android caller of
+`run_tunnel`; the design and limits are in `docs/Android-App.md`.
 
 ### Split-Tunnel Overlap Refusal (Client)
 
@@ -708,7 +725,7 @@ VPN mode includes automatic reconnection when a connection attempt fails or the 
 - Every recoverable failure (`ConnectionLost` / `Network` / `Signaling` — see `VpnError::is_recoverable`) is retried. The first attempt is no different from any later one: a server that is down or not up yet is the ordinary case, not an error to exit on.
 - Permanent errors (`AuthenticationFailed` / `Config` / `TunDevice` / `ServerConfigChanged` / `RouteOverlapsLocalNetwork`, …) never retry — the same credential and config would fail the same way every time.
 - A long outage costs one bounded connect (`CONNECT_TIMEOUT`, 30 s) per attempt on the endpoint the client already holds, once a minute at the backoff cap. The desktop client has no event that cuts a backoff step short (no network-path or foreground signal), so the server's return is noticed up to a minute late.
-- The Apple app's fd-based session (`MobileSession::run`, `src/tunnel/mobile.rs`) runs the same backoff in place: it reconnects on the same endpoint, device id and utun fd, and reports progress through `ezvpn_run`'s event callback, which the extension shows as `reasserting`. If the server hands back different network settings (a restarted server re-allocated the address), the fd's interface is stale: the loop ends with `EZVPN_EVENT_RECONFIGURE` and the extension connects afresh and re-applies them.
+- The Apple app's fd-based session (`MobileSession::run`, `src/tunnel/mobile.rs`) runs the same backoff in place: it reconnects on the same endpoint, device id and utun fd, and reports progress through `ezvpn_run`'s event callback, which the extension shows as `reasserting`. If the server hands back different network settings (a restarted server re-allocated the address), the fd's interface is stale: the loop ends with `EZVPN_EVENT_RECONFIGURE` and the extension connects afresh and re-applies them. The Android service (`src/ffi_android.rs`) runs the same loop and polls its events through `state`: `reconnecting` shows as *Reconnecting…*, and `reconfigure` makes it stop the handle and connect afresh on a new interface.
 - The loop publishes its progress through `ClientStatusHandle::set_reconnecting` (failed attempts, last error, next attempt due) into the `ClientStatus` snapshot — `failed_attempts`, `last_error`, `next_attempt_secs` — which `ezvpn client status` prints on a `Reconnecting:` line while down and the Windows app reads through `ezvpn_status`.
 - When the loop ends for good — retries used up (`MaxReconnectAttemptsExceeded`, which carries the last attempt's error), a permanent error, or a lost session with `auto_reconnect` off — the CLI process exits. The Windows FFI, whose process lives on, marks the status `"stopped"` with a `stop_reason` (`ClientStatusHandle::set_stopped`) and fires the final `EZVPN_EVENT_ENDED` through `ezvpn_start`'s event callback, so the app never reads the last `"disconnected"` as a reconnect still on its way. The same callback reports `CONNECTED` and `RECONNECTING` (`ClientStatusHandle::set_events`).
 

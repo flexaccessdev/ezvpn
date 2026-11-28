@@ -54,7 +54,13 @@ impl EventTarget {
 /// Unless `buf` is null or `len` is 0 (then nothing is written), `buf` must be
 /// valid for writes of `len` bytes, and those bytes must not overlap `s`. The
 /// FFI exports pass on their own `out_buf`/`out_len` contract.
-#[cfg(any(test, target_os = "ios", target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    test,
+    target_os = "ios",
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "android"
+))]
 pub(crate) unsafe fn write_cstr(buf: *mut c_char, len: usize, s: &str) -> bool {
     if buf.is_null() || len == 0 {
         return false;
@@ -69,12 +75,13 @@ pub(crate) unsafe fn write_cstr(buf: *mut c_char, len: usize, s: &str) -> bool {
     copy == bytes.len()
 }
 
-/// Lock an FFI handle's stop flag, recovering it from a callback that panicked
-/// (the flag itself is always valid). Event callbacks run under this lock and
-/// skip once the flag is set, so `ezvpn_stop` (which sets it) waits out a
-/// callback in flight and none runs after it.
-pub fn lock_ignoring_poison(stopped: &Mutex<bool>) -> std::sync::MutexGuard<'_, bool> {
-    stopped
+/// Lock FFI state that stays valid whatever a panicking holder left behind —
+/// an FFI handle's stop flag, or the Android session's last run state —
+/// recovering it from a callback that panicked. Event callbacks run under the
+/// stop flag's lock and skip once it is set, so `ezvpn_stop` (which sets it)
+/// waits out a callback in flight and none runs after it.
+pub fn lock_ignoring_poison<T>(state: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    state
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
