@@ -57,7 +57,7 @@ tun interface, addresses, routes, DNS, and MTU; Rust is handed the fd.
 |---|---|---|
 | TUN device | created by `ezvpn` (`TunDevice::create`) | created by the OS (`Builder.establish()`); `ezvpn` wraps the fd (`TunDevice::from_raw_fd`) |
 | Routing / IP / MTU / DNS | `ip`/`route`/`netsh`, OS resolver config | `VpnService.Builder` (`addAddress`, `addRoute`, `addDnsServer`, `setMtu`) |
-| Underlay bypass | `BypassRouteManager` host routes | `Builder.excludeRoute` for the bypass `/32`s and `/128`s on API 33+; below that the app *subtracts* them from the routed prefixes (`tunnelcore` `RouteMath.subtract`) and installs the remainder |
+| Underlay bypass | `BypassRouteManager` host routes | `Builder.excludeRoute` for the bypass `/32`s and `/128`s |
 | Split DNS | OS conditional forwarding (`docs/Client-Split-DNS.md`) | in-tunnel forwarder (`src/tunnel/dns_proxy.rs`) |
 | Single-instance lock, control socket | yes | not used (one `VpnService`; the app and service share a process) |
 
@@ -137,13 +137,11 @@ session down. No foreground notification is used: the system binds the
 
 Same computation as the Apple app: `connect` returns `excluded_routes` /
 `excluded_routes6`, the global-scope relay and server underlay addresses a
-routed prefix would capture. On API 33+ the app installs them with
-`VpnService.Builder.excludeRoute`, a throw route inside the routed prefix that
-wins by longest match. Below that (the app's `minSdk` is 29) there is no
-`excludeRoute`, so the app subtracts those host prefixes from its route list
-(splitting each containing prefix into the sibling prefixes that do not
-contain the address — a `/128` out of a `/56` is 72 routes) and installs the
-result. The detail screen shows both the installed routes and the bypass set.
+routed prefix would capture. The app installs them with
+`VpnService.Builder.excludeRoute` (API 33+; the app's `minSdk` is 34), a throw
+route inside the routed prefix that wins by longest match, so the routed
+prefixes stay whole. The detail screen shows both the routes and the bypass
+set.
 
 An address family the server did not assign is explicitly `allowFamily`'d:
 a `VpnService` blocks every family it has no address for by default, which is
@@ -240,6 +238,6 @@ is `cfg`-gated, so the host clippy never type-checks it), or both mobile CI
 jobs with `ci/unix/mobile.sh`:
 
 ```bash
-cargo ndk -t x86_64 --platform 29 clippy --lib -- -D warnings      # here
+cargo ndk -t x86_64 --platform 34 clippy --lib -- -D warnings      # here
 ci/unix/remote.sh -H macvm run ci/unix/mobile.sh                    # Apple + arm64-v8a
 ```

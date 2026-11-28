@@ -64,8 +64,8 @@ android() {
     [ -n "$ndk" ] || { echo 'no Android NDK on this machine' >&2; return 1; }
     # Clippy runs first, so it needs the target build-android.sh would add.
     rustup target list --installed | grep -qx "$target" || rustup target add "$target"
-    echo "   cargo ndk -t $abi --platform 29 clippy --lib -- -D warnings"
-    ANDROID_NDK_HOME=$ndk cargo ndk -t "$abi" --platform 29 clippy --lib -- -D warnings
+    echo "   cargo ndk -t $abi --platform 34 clippy --lib -- -D warnings"
+    ANDROID_NDK_HOME=$ndk cargo ndk -t "$abi" --platform 34 clippy --lib -- -D warnings
     echo '   ./build-android.sh debug'
     ANDROID_NDK_HOME=$ndk ./build-android.sh debug
 }

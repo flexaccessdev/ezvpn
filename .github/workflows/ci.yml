@@ -65,7 +65,7 @@ jobs:
           cargo install cargo-ndk --locked
           rustup target add ${{ matrix.target }}
       - name: Clippy
-        run: cargo ndk -t ${{ matrix.abi }} --platform 29 clippy --lib -- -D warnings
+        run: cargo ndk -t ${{ matrix.abi }} --platform 34 clippy --lib -- -D warnings
       - name: Build (debug)
         run: ./build-android.sh debug
 

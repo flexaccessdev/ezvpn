@@ -15,8 +15,7 @@
 //!   capture — including the server's advertised host prefix, which the
 //!   extension always routes) and [`MobileSession::network_config`] returns them as
 //!   host routes (`/32` / `/128`) for the extension to apply as
-//!   `excludedRoutes` (Android, which has no exclude API before 13, subtracts
-//!   them from the routed prefixes instead). Private-scope server addresses
+//!   `excludedRoutes` (`VpnService.Builder.excludeRoute` on Android). Private-scope server addresses
 //!   (RFC1918/ULA/link-local)
 //!   are never bypassed: the app refuses to start when a routed prefix overlaps
 //!   the local network, so they are unreachable off-tunnel in any session that

@@ -36,9 +36,9 @@
 set -euo pipefail
 
 PROFILE="${1:-release}"
-# Minimum Android API level the .so links against: the app's minSdk, 29
-# (Android 10).
-ANDROID_API=29
+# Minimum Android API level the .so links against: the app's minSdk, 34
+# (Android 14).
+ANDROID_API=34
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
