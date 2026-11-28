@@ -53,11 +53,15 @@ XCFRAMEWORK="$DIST/libezvpn.xcframework"
 mkdir -p "$DIST"
 cp "ios/ezvpn.h" "$DIST/ezvpn.h"
 
+# Where cargo actually put the .a files: honor CARGO_TARGET_DIR (ci/unix/
+# remote.sh redirects the build cache outside the workspace), else ./target.
+TARGET_DIR="${CARGO_TARGET_DIR:-$SCRIPT_DIR/target}"
+
 echo "Creating libezvpn.xcframework ..."
 rm -rf "$XCFRAMEWORK"
 xcodebuild -create-xcframework \
-  -library "target/${IOS_TARGET}/${OUT_SUBDIR}/libezvpn.a" -headers "ios" \
-  -library "target/${MACOS_TARGET}/${OUT_SUBDIR}/libezvpn.a" -headers "ios" \
+  -library "${TARGET_DIR}/${IOS_TARGET}/${OUT_SUBDIR}/libezvpn.a" -headers "ios" \
+  -library "${TARGET_DIR}/${MACOS_TARGET}/${OUT_SUBDIR}/libezvpn.a" -headers "ios" \
   -output "$XCFRAMEWORK"
 
 echo "Staged: $XCFRAMEWORK"

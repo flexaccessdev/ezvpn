@@ -40,6 +40,35 @@ jobs:
       - name: Build Apple xcframework + header (debug)
         run: ./build-apple.sh debug
 
+  # The Android .so, each ABI on a runner with its own CPU (build-android.sh
+  # builds no other): clippy for that target — the JNI surface in
+  # src/ffi_android.rs and the Android branches of src/ffi.rs and
+  # src/tunnel/mobile.rs compile for Android only — then a debug build. Nothing
+  # is published; the release asset is release.yml's.
+  android:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, abi: arm64-v8a, target: aarch64-linux-android }
+          - { os: ubuntu-latest, abi: x86_64, target: x86_64-linux-android }
+    runs-on: ${{ matrix.os }}
+    # The NDK is the runner's own: its ANDROID_NDK_ROOT, which cargo-ndk and
+    # build-android.sh both read.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-${{ matrix.abi }}
+      - name: Install cargo-ndk and the Rust target
+        run: |
+          cargo install cargo-ndk --locked
+          rustup target add ${{ matrix.target }}
+      - name: Clippy
+        run: cargo ndk -t ${{ matrix.abi }} --platform 29 clippy --lib -- -D warnings
+      - name: Build (debug)
+        run: ./build-android.sh debug
+
   # The host clippy compiles the Windows-gated module (src/ffi_windows.rs).
   windows:
     runs-on: windows-latest
