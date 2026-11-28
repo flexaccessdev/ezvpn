@@ -24,7 +24,7 @@ The iOS app has two behaviors the desktop CLI client lacks:
    disconnect-on-any-change; see §2 for why the use cases differ.
 
 The desktop client instead piles on bypass routes to survive the overlap case
-(see the README "Routing" caveat) and has no network monitoring at all — the
+(see [Bypass routes](https://flexaccess.dev/ezvpn/cli#bypass-routes)) and has no network monitoring at all — the
 reconnect loop only reacts after the tunnel actually breaks. Refusal is the
 better model (it is what made the iOS private-scope bypass removal sound), and
 it unlocks the same fix on desktop (see §3).
@@ -63,7 +63,8 @@ Current state, for orientation:
   subnet is refused.
 - Error policy: non-recoverable → `run_with_reconnect` exits with the message
   (iOS parity: the user reconnects deliberately). Optional later flag
-  `--wait-on-overlap` for service deployments (Running-as-a-Service.md): park
+  `--wait-on-overlap` for service deployments
+  ([Run it as a service](https://flexaccess.dev/ezvpn/service)): park
   instead of exit, resume when the watcher (§2) reports the conflict gone.
 
 ## 2. Network-change handling (overlap-driven self-stop)
@@ -145,7 +146,8 @@ Update the README "Routing" caveat (the "client inside the same private
 network as the server" bullet currently documents the desktop bypass behavior
 and notes the iOS difference) when this lands. *Done — README and
 `docs/Architecture.md` ("Underlay Bypass Routes") updated alongside the
-filter.*
+filter; the user-facing text now lives in
+[Bypass routes](https://flexaccess.dev/ezvpn/cli#bypass-routes).*
 
 ## Suggested order
 

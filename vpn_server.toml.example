@@ -176,9 +176,10 @@ secret_file = "./vpn-server.key"
 # default relays, so clients resolve the server's home relay by endpoint ID;
 # OFF with custom relays, so nothing is published to or resolved from public
 # iroh infrastructure and clients reach the server through the relay URLs
-# they attach as dial hints. It is NOT real/VPN DNS. See "Relay and Address
-# Lookup" in README.md and https://github.com/flexaccessdev/flexaccess-iroh/tree/main/docs
-# for the full design.
+# they attach as dial hints. It is NOT real/VPN DNS. See "Relays and address
+# lookup" at https://flexaccess.dev/ezvpn/server#relays and
+# https://github.com/flexaccessdev/flexaccess-iroh/tree/main/docs for the full
+# design.
 
 # NOTE: There is no [iroh.transport] section. QUIC transport settings are
 # fixed constants on both ends: Cubic congestion control, 8 MB receive/send

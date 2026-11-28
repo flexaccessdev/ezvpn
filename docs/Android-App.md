@@ -58,7 +58,7 @@ tun interface, addresses, routes, DNS, and MTU; Rust is handed the fd.
 | TUN device | created by `ezvpn` (`TunDevice::create`) | created by the OS (`Builder.establish()`); `ezvpn` wraps the fd (`TunDevice::from_raw_fd`) |
 | Routing / IP / MTU / DNS | `ip`/`route`/`netsh`, OS resolver config | `VpnService.Builder` (`addAddress`, `addRoute`, `addDnsServer`, `setMtu`) |
 | Underlay bypass | `BypassRouteManager` host routes | `Builder.excludeRoute` for the bypass `/32`s and `/128`s |
-| Split DNS | OS conditional forwarding (`docs/Client-Split-DNS.md`) | in-tunnel forwarder (`src/tunnel/dns_proxy.rs`) |
+| Split DNS | OS conditional forwarding ([Split DNS](https://flexaccess.dev/ezvpn/cli#split-dns)) | in-tunnel forwarder (`src/tunnel/dns_proxy.rs`) |
 | Single-instance lock, control socket | yes | not used (one `VpnService`; the app and service share a process) |
 
 Key source in this repo:
@@ -187,7 +187,7 @@ protected sockets.
 This is a workaround for a platform limitation and is **Android-only**: the
 `dns_proxy` config object is absent on every other platform, the OS keeps doing
 conditional forwarding there (iOS via `NEDNSSettings`, desktop via OS resolver
-configuration, see `docs/Client-Split-DNS.md`), and nothing in the forwarder
+configuration, see [Split DNS](https://flexaccess.dev/ezvpn/cli#split-dns)), and nothing in the forwarder
 runs unless the object is present.
 
 ## Network changes, secrets, local-network refusal
