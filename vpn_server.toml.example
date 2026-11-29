@@ -142,19 +142,16 @@ secret_file = "./vpn-server.key"
 # Relay and Discovery (Optional)
 # ============================================================================
 
-# Custom relay server URLs: two or more distinct relays. The server rides out
-# a relay outage by moving onto another configured relay in place (same node
-# id, nothing torn down); a single custom relay runs in reduced-redundancy
-# mode, with a startup warning and no failover.
+# One custom relay is enough. Failover requires at least two distinct relays.
+# The server can switch to another configured relay without restarting or
+# changing its endpoint ID. With one relay, startup logs a warning about
+# reduced redundancy.
 # Every relay is probed at startup; startup fails only when none comes online,
 # and a relay that does not is named in a warning, taken out of the relay map,
 # and put back once it is connectable again. Clients must be configured with
 # this same full list: with custom relays they reach the server only through
 # the relay it is currently homed on.
-# relay_urls = [
-#     "https://relay1.example.com",
-#     "https://relay2.example.com",
-# ]
+# relay_urls = ["https://relay.example.com"]
 #
 # Optional shared bearer token for a private relay deployment. When set, it is
 # sent to every custom relay as an "Authorization: Bearer <token>" header. It is

@@ -56,8 +56,8 @@ uses. It differs in who owns the tunnel device and routing table:
 
 The Darwin `utun` fast path (4-byte address-family-prefixed frames) is shared
 via the `target_vendor = "apple"` cfg, so the read/write hot path is identical.
-The handshake (`perform_handshake`) and data-stream loop
-(`run_tunnel`) are used verbatim.
+The mobile and desktop clients share the handshake (`perform_handshake`) and
+packet loop (`run_tunnel`). IP packets travel in QUIC datagrams.
 
 Key source in this repo:
 
@@ -79,7 +79,7 @@ shapes in [`ios/ezvpn.h`](../ios/ezvpn.h)):
    connect, handshake. Returns an opaque handle and writes the assigned network
    config (IPv4 and/or IPv6 addresses, gateway, MTU, and the computed
    `excluded_routes`/`excluded_routes6`) as JSON.
-2. `ezvpn_run(handle, utun_fd, on_event, ctx)` — start the data-stream loop on
+2. `ezvpn_run(handle, utun_fd, on_event, ctx)` — start the packet loop on
    the OS-provided `utun` fd (obtained after the extension applies the network
    settings). A lost session (server restart, heartbeat or idle timeout) is
    reconnected in place with backoff; `on_event` reports `RECONNECTING` /
@@ -101,7 +101,7 @@ EzvpnApp (SwiftUI)            PacketTunnel (NEPacketTunnelProvider)
   start/stop                       ezvpn_connect(json) ──▶ libezvpn
                                    setTunnelNetworkSettings   (iroh connect
                                    ezvpn_run(utun_fd) ─────▶   + handshake
-                                  stopTunnel: ezvpn_stop        + data-stream loop)
+                                  stopTunnel: ezvpn_stop        + packet loop)
 ```
 
 ## Underlay bypass in the Apple app

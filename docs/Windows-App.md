@@ -10,8 +10,7 @@ repo. Like the Apple client, the Windows client is split across two repositories
   solution: a **WinUI 3** app that P/Invokes `ezvpn.dll`. Build/run/install
   instructions live in that repo's README.
 
-It is intentionally scoped for development-signed personal use — the MSI is
-unsigned.
+The app is distributed as an unsigned x64 MSI.
 
 ## Scope
 
@@ -19,6 +18,8 @@ In scope:
 
 - **Dual-stack split tunnel** — IPv4, IPv6, or both, to explicit routed
   prefixes. Both route lists are optional and independent.
+- **Experimental full tunnel** — configure `0.0.0.0/0` for IPv4 or `::/0`
+  for IPv6.
 - **Automatic reconnect** — reuses the desktop client's `run_with_reconnect`
   loop (exponential backoff, network-consistency check).
 - **Automatic underlay bypass** — the desktop `BypassRouteManager` carves the

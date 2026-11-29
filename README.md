@@ -17,16 +17,16 @@ The user guides live on [flexaccess.dev](https://flexaccess.dev/ezvpn/); see
 > compatibility between protocol versions. A client and a server work together
 > when they speak the same protocol version, whatever their release numbers;
 > the release number itself is never compared. `ezvpn --version` prints it
-> (`ezvpn 0.0.77 (protocol 8)`), and the apps show it next to the core version
-> (`core 0.0.77 · protocol 8`). In the source it is `VPN_PROTOCOL_VERSION` in
-> `src/tunnel/signaling.rs`, also the number in the `ezvpn/<n>` ALPN. Keep both
-> ends on the same core release; what to do when an upgrade changes the
-> protocol is in
+> (`ezvpn X.Y.Z (protocol N)`), and the apps show it next to the core version
+> (`core X.Y.Z · protocol N`). In the source it is `VPN_PROTOCOL_VERSION` in
+> `src/tunnel/signaling.rs`, also the number in the `ezvpn/<n>` ALPN. When a
+> release changes the protocol, follow
 > [Upgrade both ends together](https://flexaccess.dev/ezvpn/server#upgrades).
 
 > [!NOTE]
-> Running `ezvpn` requires root/Administrator privileges to create TUN devices
-> and routes.
+> The CLI and Windows app require root or Administrator privileges to create
+> TUN devices and routes. The macOS, iOS, and Android apps use the operating
+> system's VPN permissions.
 
 ## Project Scope
 
@@ -65,8 +65,8 @@ What it deliberately is not:
   Android forwards DNS in-tunnel because the platform has no per-domain DNS for
   VPNs at all.
 
-Full-tunnel routing (`0.0.0.0/0` and `::/0`) is supported, but it is still more
-experimental than routing explicit private prefixes.
+The CLI and Windows app support experimental full-tunnel routing
+(`0.0.0.0/0` and `::/0`).
 
 ## Deployment Model
 
