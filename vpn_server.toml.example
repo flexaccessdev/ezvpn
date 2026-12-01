@@ -163,8 +163,8 @@ secret_file = "./vpn-server.key"
 # Whether the custom relays serve QUIC address discovery, all of them or none
 # (default: true). Set false for relays behind a Cloudflare Tunnel or another
 # HTTP-only front: left on, iroh probes them for it and each start can wait
-# out its 3 s probe timeout. Only valid together with relay_urls (above); set
-# it the same on the clients.
+# out its 3 s probe timeout. Only valid together with relay_urls (above).
+# Local to this server: it need not match the clients'.
 # relay_quic_addr_discovery = false
 #
 # Whether iroh address lookup (pkarr publishing + DNS lookup via n0's
