@@ -88,21 +88,22 @@ pub fn lock_ignoring_poison<T>(state: &Mutex<T>) -> std::sync::MutexGuard<'_, T>
 
 /// Generate a fresh client keypair and render the key document both FFI
 /// surfaces hand back:
-/// `{"created":"<UTC>","public_key":"ed25519-pub:...","secret_key":"ed25519-sec:..."}`
+/// `{"created":"<UTC>","public_key":"mldsa87-pub:...","secret_key":"mldsa87-sec:..."}`
 ///
-/// The only failure is an unavailable system RNG.
+/// An ML-DSA-87 public key is about 3.5 KB of text, so the document needs a
+/// 4 KiB buffer. The only failure is an unavailable system RNG.
 pub fn generate_client_key_json() -> Result<String, String> {
     let key = ClientKey::generate().map_err(|e| format!("{e:#}"))?;
     Ok(serde_json::json!({
-        "created": flexaccess_keys::rfc3339_utc(std::time::SystemTime::now()),
+        "created": crate::flexaccess_keys::rfc3339_utc(std::time::SystemTime::now()),
         "public_key": key.public_str(),
         "secret_key": key.secret_str(),
     })
     .to_string())
 }
 
-/// Derive the public key (`ed25519-pub:...`) of a stored secret key, so an app
-/// can display it without persisting it separately.
+/// Derive the public key (`mldsa87-pub:...`, about 3.5 KB of text) of a stored
+/// secret key, so an app can display it without persisting it separately.
 pub fn client_public_key(secret: &str) -> Result<String, String> {
     ClientKey::from_secret_str(secret.trim())
         .map(|key| key.public_str())
@@ -149,10 +150,12 @@ pub(crate) mod test_support {
     }
 
     /// Drive one FFI surface's exported key functions through their buffer
-    /// contracts: a buffer of exactly the right size, one byte short, room for
-    /// only the NUL, none at all, and refused secrets. Each buffer is allocated
-    /// at exactly the length passed, so under Miri a write past `out_len` (or a
-    /// read past the secret's NUL) is reported as undefined behavior.
+    /// contracts with a real key: the 4 KiB the header asks for, a buffer of
+    /// exactly the right size, one byte short, and room for only the NUL.
+    ///
+    /// An ML-DSA-87 key is made and read by aws-lc, C code that Miri cannot
+    /// call, so the callers leave this one out under Miri; what Miri checks
+    /// of these exports is [`check_refused_secret_keys`].
     #[cfg(any(target_os = "ios", target_os = "macos", target_os = "windows"))]
     pub fn check_key_exports(
         generate: unsafe extern "C" fn(*mut c_char, usize) -> std::ffi::c_int,
@@ -161,7 +164,7 @@ pub(crate) mod test_support {
         use std::ffi::CString;
         const FILL: c_char = 0x55;
 
-        let mut doc = vec![FILL; 512];
+        let mut doc = vec![FILL; 4096];
         assert_eq!(unsafe { generate(doc.as_mut_ptr(), doc.len()) }, 1);
         let doc: serde_json::Value = serde_json::from_str(cstr(&doc)).unwrap();
         let secret = CString::new(doc["secret_key"].as_str().unwrap()).unwrap();
@@ -193,6 +196,18 @@ pub(crate) mod test_support {
             unsafe { public_key(secret.as_ptr(), std::ptr::null_mut(), 0) },
             0
         );
+    }
+
+    /// Drive one FFI surface's public-key export through the secrets it
+    /// refuses: none, one that is not UTF-8, and one that is no key. No key is
+    /// made or read, so this runs under Miri too, where each buffer being
+    /// allocated at exactly the length passed makes a write past `out_len` (or
+    /// a read past the secret's NUL) undefined behavior it reports.
+    #[cfg(any(target_os = "ios", target_os = "macos", target_os = "windows"))]
+    pub fn check_refused_secret_keys(
+        public_key: unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> std::ffi::c_int,
+    ) {
+        const FILL: c_char = 0x55;
 
         let mut err = vec![FILL; 128];
         assert_eq!(
@@ -214,6 +229,18 @@ pub(crate) mod test_support {
             cstr(&err).starts_with("invalid secret key"),
             "{}",
             cstr(&err)
+        );
+
+        // An error message that does not fit is cut, with its NUL inside.
+        let mut short = vec![FILL; 8];
+        assert_eq!(
+            unsafe { public_key(c"not-a-key".as_ptr(), short.as_mut_ptr(), short.len()) },
+            0
+        );
+        assert_eq!(cstr(&short), "invalid");
+        assert_eq!(
+            unsafe { public_key(c"not-a-key".as_ptr(), std::ptr::null_mut(), 0) },
+            0
         );
     }
 }
@@ -326,9 +353,14 @@ mod tests {
         );
     }
 
+    // The two tests below make a key, which is aws-lc's work: C code that Miri
+    // cannot call.
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn generated_document_round_trips() {
         let json = generate_client_key_json().unwrap();
+        // What the FFI headers tell a caller to allocate.
+        assert!(json.len() < 4096, "{} bytes", json.len());
         let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
         let secret = doc["secret_key"].as_str().unwrap();
         let public = doc["public_key"].as_str().unwrap();
@@ -338,7 +370,8 @@ mod tests {
     }
 
     #[test]
-    fn public_key_tolerates_whitespace_and_rejects_garbage() {
+    #[cfg_attr(miri, ignore)]
+    fn public_key_tolerates_whitespace() {
         let json = generate_client_key_json().unwrap();
         let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
         let secret = doc["secret_key"].as_str().unwrap();
@@ -346,7 +379,16 @@ mod tests {
             client_public_key(&format!("  {secret}\n")).unwrap(),
             doc["public_key"].as_str().unwrap()
         );
-        let err = client_public_key("not-a-key").unwrap_err();
-        assert!(err.contains("invalid secret key"), "{err}");
+    }
+
+    #[test]
+    fn public_key_rejects_garbage_and_retired_formats() {
+        for secret in [
+            "not-a-key",
+            "ed25519-sec:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        ] {
+            let err = client_public_key(secret).unwrap_err();
+            assert!(err.contains("invalid secret key"), "{err}");
+        }
     }
 }

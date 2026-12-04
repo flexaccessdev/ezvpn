@@ -4,7 +4,7 @@
 // it (which needs `crate::runtime::config_dir`) is gated off iOS.
 pub mod file_config;
 
-use crate::auth::{AuthorizedKeys, ClientKey};
+use crate::auth::{AuthorizedKeys, ClientKey, Fingerprint, ServerKey};
 use ipnet::{Ipv4Net, Ipv6Net};
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
@@ -151,7 +151,12 @@ pub struct VpnServerConfig {
     /// Maximum number of connected clients.
     pub max_clients: usize,
 
-    /// Authorized client public keys (`ed25519-pub:`), loaded from the server's
+    /// The server's own authentication key, loaded from its key file at
+    /// startup. The server proves it on every connection, and clients pin its
+    /// fingerprint (see [`crate::auth`]).
+    pub server_key: ServerKey,
+
+    /// Authorized client public keys (`mldsa87-pub:`), loaded from the server's
     /// authorized-keys file at startup. A client's handshake credential must be
     /// on this set (see [`crate::auth`]).
     pub authorized_keys: AuthorizedKeys,
@@ -183,9 +188,15 @@ pub struct VpnClientConfig {
     /// Server's iroh node ID.
     pub server_node_id: String,
 
+    /// Fingerprint of the server's authentication key (`SHA384:...`). The
+    /// server must prove that key on the connection before the client sends
+    /// anything else (see [`crate::auth`]).
+    pub server_fingerprint: Fingerprint,
+
     /// Client authentication keypair. Its public half must be on the server's
-    /// authorized-keys file; the handshake presents it plus a signature over
-    /// this client's own ephemeral endpoint id (see [`crate::auth`]).
+    /// authorized-keys file; the handshake presents it plus a signature of the
+    /// connection's TLS session, once the server's proof checked out (see
+    /// [`crate::auth`]).
     pub client_key: ClientKey,
 
     /// IPv4 routes to send through the VPN (CIDRs), e.g., 0.0.0.0/0 for full tunnel.
@@ -225,6 +236,7 @@ mod tests {
             server_ip6: None,
             ip6_strategy: Ip6Strategy::Sequential,
             max_clients: 254,
+            server_key: crate::auth::test_support::server_key(1),
             authorized_keys: AuthorizedKeys::default(),
         }
     }
@@ -232,7 +244,8 @@ mod tests {
     fn minimal_client_config(server_node_id: String) -> VpnClientConfig {
         VpnClientConfig {
             server_node_id,
-            client_key: ClientKey::generate().unwrap(),
+            server_fingerprint: crate::auth::test_support::server_key(1).fingerprint(),
+            client_key: crate::auth::test_support::client_key(2),
             routes: vec![],
             routes6: vec![],
         }

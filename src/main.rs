@@ -1,7 +1,8 @@
 //! ezvpn
 //!
 //! IP-over-QUIC VPN tunnel via iroh P2P connections.
-//! Uses ed25519 client keypairs for access control and TLS 1.3/QUIC for
+//! Uses ML-DSA-87 keypairs, proven by the server and by each client, for
+//! access control and TLS 1.3/QUIC with an ML-KEM-1024 key exchange for
 //! encryption.
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
@@ -210,7 +211,13 @@ enum ClientAction {
         #[arg(long, value_name = "BOOL")]
         relay_quic_addr_discovery: Option<bool>,
 
-        /// Inline client secret key (`ed25519-sec:...`) used to authenticate to
+        /// Fingerprint of the server's authentication key (`SHA384:...`, as
+        /// the server logs it at startup). The server must prove that key
+        /// before the client sends anything else.
+        #[arg(long)]
+        server_fingerprint: Option<String>,
+
+        /// Inline client secret key (`mldsa87-sec:...`) used to authenticate to
         /// the server. Prefer --auth-key-file; an inline secret is visible in
         /// the process list.
         #[arg(long, conflicts_with = "auth_key_file")]
@@ -403,6 +410,7 @@ fn main() -> Result<()> {
                     relay_urls,
                     relay_auth_token,
                     relay_quic_addr_discovery,
+                    server_fingerprint,
                     auth_key,
                     auth_key_file,
                     routes,
@@ -424,6 +432,7 @@ fn main() -> Result<()> {
                 relay_urls,
                 relay_auth_token,
                 relay_quic_addr_discovery,
+                server_fingerprint,
                 auth_key,
                 auth_key_file,
                 routes,
@@ -552,6 +561,7 @@ fn prepare_client_start(
     relay_urls: Vec<String>,
     relay_auth_token: Option<String>,
     relay_quic_addr_discovery: Option<bool>,
+    server_fingerprint: Option<String>,
     auth_key: Option<String>,
     auth_key_file: Option<PathBuf>,
     routes: Vec<String>,
@@ -592,6 +602,7 @@ fn prepare_client_start(
         .apply_config(cfg.as_ref())
         .apply_cli(
             server_node_id,
+            server_fingerprint,
             auth_key,
             auth_key_file.map(|p| expand_tilde(&p)),
             routes,
@@ -929,7 +940,7 @@ async fn show_list(role: LockRole, json: bool) -> Result<()> {
 /// `authorized_keys_file` was configured, or the configured file held none.
 const NO_AUTHORIZED_KEYS_HELP: &str = "VPN server requires at least one authorized client public key.\n\
      Each client generates a keypair with: flexaccess-keys generate-auth-key -o <FILE>\n\
-     Put each key's authorized-key entry (one `ed25519-pub:...` per line, from \
+     Put each key's authorized-key entry (one `mldsa87-pub:...` per line, from \
      `flexaccess-keys show-auth-key --private-key-file <FILE>`) in a file and set \
      authorized_keys_file in the config.";
 
@@ -981,6 +992,19 @@ async fn run_vpn_server(resolved: ResolvedVpnServerConfig) -> Result<()> {
 
     log::info!("Loaded {} authorized client key(s)", authorized_keys.len());
 
+    // Load the server's own authentication key (required): the key it proves
+    // to every client, which pins its fingerprint.
+    let server_key = match resolved.auth_key_file.as_deref() {
+        Some(path) => auth::load_server_key_from_file(path)
+            .context("Failed to load the server's authentication key file")?,
+        None => anyhow::bail!(
+            "VPN server requires its own authentication key.\n\
+             Generate one with: flexaccess-keys generate-auth-key -o <FILE>\n\
+             Then add to the config file's [auth] section: auth_key_file = \"<FILE>\""
+        ),
+    };
+    let server_fingerprint = server_key.fingerprint();
+
     // Load secret key for persistent iroh identity (required for server)
     let secret_key = if let Some(ref path) = resolved.secret_file {
         load_secret(path).context("Failed to load secret key")?
@@ -1000,6 +1024,7 @@ async fn run_vpn_server(resolved: ResolvedVpnServerConfig) -> Result<()> {
         server_ip6,
         ip6_strategy: resolved.ip6_strategy,
         max_clients: 254,
+        server_key,
         authorized_keys,
     };
 
@@ -1025,9 +1050,13 @@ async fn run_vpn_server(resolved: ResolvedVpnServerConfig) -> Result<()> {
             }
         };
 
+    // Never a secret: it is what the operator hands to clients, which pin it.
+    log::info!("Server key fingerprint: {server_fingerprint}");
     log::info!(
-        "Clients connect with: ezvpn client start --server-node-id {} --auth-key-file <KEY FILE>",
-        endpoint.id()
+        "Clients connect with: ezvpn client start --server-node-id {} --server-fingerprint {} \
+         --auth-key-file <KEY FILE>",
+        endpoint.id(),
+        server_fingerprint
     );
 
     // Create and run VPN server
@@ -1094,9 +1123,17 @@ async fn run_vpn_client(
         );
     };
 
-    // The public half is what the operator puts on the server's
-    // authorized-keys file — never a secret, so log it plainly.
-    log::info!("Client auth public key: {}", client_key.public_str());
+    // Never a secret. An ML-DSA-87 public key is some 3.5 KB of text, so the
+    // log names the key by its fingerprint; the authorized-keys entry itself
+    // comes from `flexaccess-keys show-auth-key`.
+    log::info!(
+        "Client auth key fingerprint: {}",
+        client_key.public_key().fingerprint()
+    );
+    log::info!(
+        "Expecting the server key with fingerprint: {}",
+        resolved.server_fingerprint
+    );
 
     // Parse IPv4 routes (optional - the server's VPN address is always routed by default)
     let parsed_routes: Vec<Ipv4Net> = resolved
@@ -1128,6 +1165,7 @@ async fn run_vpn_client(
     // Create VPN client config
     let config = VpnClientConfig {
         server_node_id: resolved.server_node_id.clone(),
+        server_fingerprint: resolved.server_fingerprint,
         client_key,
         routes: parsed_routes,
         routes6: parsed_routes6,

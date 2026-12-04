@@ -92,20 +92,33 @@ network = "10.0.0.0/24"
 # ============================================================================
 # Authentication (REQUIRED)
 # ============================================================================
-# Clients authenticate with an ed25519 keypair. Each client generates its own
-# keypair and gives you the public half; you list the accepted public keys here,
-# ssh authorized_keys style.
+# Authentication is mutual, with ML-DSA-87 keypairs: on every connection the
+# server proves its own key first, and a client sends its key only to a server
+# that proved the one it expects.
 #
 # Key management lives in the standalone flexaccess-keys CLI
-# (https://github.com/flexaccessdev/flexaccess-keys):
+# (https://github.com/flexaccessdev/flexaccess-keys).
+
+# The server's own authentication key. Generate it once, and give every client
+# its fingerprint (SHA384:...), which the client sets as its server_fingerprint;
+# the server also logs the fingerprint at startup.
+#   flexaccess-keys generate-auth-key "vpn server" -o vpn-server-auth.key
+#   flexaccess-keys show-auth-key --private-key-file vpn-server-auth.key --fingerprint
+# This is not the iroh identity ([iroh] secret_file), which only locates the
+# server; replacing this key changes the fingerprint every client must pin.
+auth_key_file = "./vpn-server-auth.key"
+
+# The clients this server accepts. Each client generates its own keypair and
+# gives you the public half; you list the accepted public keys here, ssh
+# authorized_keys style.
 #   flexaccess-keys generate-auth-key "alice laptop" -o client.key   # on the client
 #   flexaccess-keys show-auth-key --private-key-file client.key      # its public entry
 #
-# File format: one `ed25519-pub:...` per line, optional trailing comment;
+# File format: one `mldsa87-pub:...` per line, optional trailing comment;
 # `#` lines and blank lines are ignored. Example:
 #   # ./authorized_keys
-#   ed25519-pub:AAAA...  alice laptop
-#   ed25519-pub:BBBB...  build server
+#   mldsa87-pub:AAAA...  alice laptop
+#   mldsa87-pub:BBBB...  build server
 authorized_keys_file = "./authorized_keys"
 
 # ============================================================================
@@ -151,6 +164,10 @@ secret_file = "./vpn-server.key"
 # and put back once it is connectable again. Clients must be configured with
 # this same full list: with custom relays they reach the server only through
 # the relay it is currently homed on.
+# The probe speaks TLS 1.3 with an AES-GCM suite and X25519 or ML-KEM-1024 key
+# exchange, so an HTTPS relay, or the proxy or CDN in front of it, must offer
+# those or it fails the probe:
+# https://github.com/flexaccessdev/flexaccess-iroh/blob/main/docs/cryptography.md#tls-requirements-for-https-relays
 # relay_urls = ["https://relay.example.com"]
 #
 # Optional shared bearer token for a private relay deployment. When set, it is

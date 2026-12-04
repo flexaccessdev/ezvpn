@@ -96,12 +96,15 @@ two ways to use it:
 ## Features
 
 - Full subnet routing, not just single-port forwarding
-- End-to-end encryption via QUIC/TLS 1.3 through iroh
+- End-to-end encryption via QUIC/TLS 1.3 through iroh, with a post-quantum
+  key exchange (ML-KEM-1024)
 - NAT traversal with relay fallback, and optional custom relays with in-place
   server failover
-- Public-key (ed25519) client authentication in the shared
-  [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys) format;
-  the server keeps the public keys in an ssh-`authorized_keys`-style file
+- Mutual public-key authentication with post-quantum signatures (ML-DSA-87)
+  in the shared
+  [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys) format:
+  a client pins the fingerprint of the server's key, and the server keeps the
+  clients' public keys in an ssh-`authorized_keys`-style file
 - Optional dual-stack VPN operation with IPv4, IPv6, or both
 - Split tunneling through repeatable `--route` and `--route6`
 - Auto-reconnect using QUIC keep-alive and idle-timeout health checks
@@ -127,18 +130,26 @@ irm https://flexaccessdev.github.io/ezvpn/install.ps1 | iex
 Specific releases, prereleases, and the Windows details are in
 [Install ezvpn](https://flexaccess.dev/ezvpn/server#install).
 
-CLI client keys are made with
+The server's key and the CLI clients' keys are made with
 [`flexaccess-keys`](https://github.com/flexaccessdev/flexaccess-keys); the apps
-generate their own. Install it on each client, then generate a key and print
-the public entry to add to the server's `authorized_keys`:
+generate their own client key. Install it on the server and on each client.
+On the server, generate its key and print the fingerprint every client pins as
+its `server_fingerprint`; on a client, generate a key and print the public
+entry to add to the server's `authorized_keys`:
 
 ```bash
 curl -sSL https://flexaccessdev.github.io/flexaccess-keys/install.sh | bash   # Linux, macOS
 irm https://flexaccessdev.github.io/flexaccess-keys/install.ps1 | iex          # Windows PowerShell
 
+# server
+flexaccess-keys generate-auth-key "vpn server" -o vpn-server-auth.key
+flexaccess-keys show-auth-key --private-key-file vpn-server-auth.key --fingerprint
+#   → SHA384:…
+
+# client
 flexaccess-keys generate-auth-key "alice laptop" -o client.key
 flexaccess-keys show-auth-key --private-key-file client.key
-#   → ed25519-pub:… alice laptop
+#   → mldsa87-pub:… alice laptop
 ```
 
 ## Documentation
@@ -247,9 +258,10 @@ core, the C interface, and build steps, and
 
 - [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys) — the
   shared FlexAccess authentication key format and its `generate-auth-key` /
-  `show-auth-key` CLI, where all `ezvpn` client key generation happens. `ezvpn`
-  links against the library only to parse, sign, and verify; that repo is
-  authoritative for the token format and file parsing rules.
+  `show-auth-key` CLI, where the server's and the CLI clients' `ezvpn` keys
+  are generated. `ezvpn` links against the library only to parse, sign, and
+  verify; that repo is authoritative for the token format, fingerprints and
+  file parsing rules.
 - [flexaccess-iroh](https://github.com/flexaccessdev/flexaccess-iroh) — the
   shared iroh transport layer: relays, address lookup, the relay probe and
   failover.

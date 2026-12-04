@@ -133,8 +133,11 @@ sequenceDiagram
     SI-->>CI: Connection established
 
     Note over C,S: VPN Handshake Phase
-    C->>S: VpnHandshake {device_id, auth: public_key + endpoint_id + signature}
-    S->>S: Verify claimed id == remote_id, key on authorized_keys, signature valid
+    C->>S: AuthInit {version}
+    S-->>C: ServerProof {public_key, signature of the TLS session}
+    C->>C: Verify the key is the pinned server_fingerprint and proves this session
+    C->>S: VpnHandshake {device_id, auth: public_key + signature of the TLS session}
+    S->>S: Verify key on authorized_keys, signature valid for this session
     S->>S: Allocate IP(s) from pool(s)
     S-->>C: VpnHandshakeResponse {assigned_ip, network, server_ip, ...}
     S->>S: Store client (EndpointId, device_id)
@@ -184,20 +187,20 @@ The VPN mode maps each raw IP packet **directly to one unreliable, unordered QUI
 **Key Design Decisions:**
 - **Data path (datagrams)**: the datagram body is the raw IP packet — no framing, no type byte, no offload metadata. QUIC preserves datagram boundaries, and control traffic rides a separate stream, so no disambiguation is needed (`prepare_ip_datagrams` + `send_datagram_batch` / `Connection::read_datagram` in `src/tunnel/stream.rs`). A GSO super-frame cannot fit in a datagram, so offload-tagged packets are software-segmented into per-MSS packets first, each sent as its own datagram; **GSO metadata is never forwarded on the wire, and GSO is not negotiated** (each side's TUN offload is a purely local concern — local read-GRO / write-batching).
 - **Control path (stream)**: server address publications are framed `[len: u32 BE][0x01][json]` on the reliable bi-stream (`encode_server_addrs_frame` / `read_frame`); reliability matters there (add-only bypass routes), and the open stream keeps QUIC keep-alive/liveness working. A body larger than `MAX_FRAME_BODY` or a corrupt length is a protocol violation that tears the connection down, since stream framing cannot resynchronize.
-- **Security**: Relies on iroh/QUIC's built-in encryption (TLS 1.3).
+- **Security**: Relies on iroh/QUIC's built-in encryption (TLS 1.3, with an ML-KEM-1024 key exchange), and on ML-DSA-87 keys proven in both directions (see "Mutual Authentication").
 - **Efficiency**: Zero-copy forwarding where possible between TUN and QUIC buffers; on receive, consecutive same-flow TCP packets are re-coalesced into the local kernel TUN via GSO writes where the platform supports it.
 - **Identification**: Clients identify via a random `u64` `device_id` generated at startup, allowing multiple sessions per iroh endpoint.
 - **Reconnects**: The server automatically manages session limits and cleanup, allowing seamless reconnects from the same device ID.
 
 **Device ID Generation:**
 
-The `device_id` is generated at startup with `rand::rng().random::<u64>()`. It is a random session identifier, not an authentication secret; security relies on the server's iroh endpoint identity and the client's authentication keypair.
+The `device_id` is generated at startup with `rand::rng().random::<u64>()`. It is a random session identifier, not an authentication secret; security relies on the server's and the client's authentication keypairs.
 
 **Security Considerations:**
 
 The `device_id` is used **purely for session tracking** within an already-authenticated iroh connection—it is NOT used for access control. Security relies on:
-1. iroh's cryptographic server `EndpointId` authentication and QUIC/TLS encryption
-2. Client public-key authentication (see "Client Authentication")
+1. QUIC/TLS 1.3 encryption with an ML-KEM-1024 key exchange
+2. The server's and the client's public-key authentication (see "Mutual Authentication")
 
 Clients are keyed by `(EndpointId, device_id)`, so an attacker cannot hijack a session by guessing a `device_id` without also possessing the victim's iroh private key and an authorized client keypair.
 
@@ -566,21 +569,27 @@ addresses. An empty list keeps iroh's default selector.
 
 ### Security Model
 
-The security model is private-resource access, not anonymity. Server identity,
-client public-key authentication, and QUIC/TLS encryption protect the tunnel
-from unauthorized peers and keep VPN payloads confidential from iroh relays.
+The security model is private-resource access, not anonymity. Public-key
+authentication of the server and of the client, and QUIC/TLS encryption,
+protect the tunnel from unauthorized peers and keep VPN payloads confidential
+from iroh relays. The key exchange (ML-KEM-1024) and both authentication
+signatures (ML-DSA-87) are post-quantum algorithms, so traffic recorded today
+is not opened by a later quantum computer, and neither is authentication
+forged by one. The cryptography is the shared layer's:
+[flexaccess-iroh's cryptography notes](https://github.com/flexaccessdev/flexaccess-iroh/blob/main/docs/cryptography.md) list what is and is not
+post-quantum (relay TLS and iroh's Ed25519 endpoint ids are not).
 Relays and discovery services may still see metadata such as participating
 endpoints, timing, volume, and relay use when they are involved.
 
 ```mermaid
 graph TB
     subgraph "Authentication"
-        A[Client keypair<br/>ed25519, flexaccess-keys format]
-        B[Verify before IP assignment]
+        A[Server and client keypairs<br/>ML-DSA-87, flexaccess-keys format]
+        B[Server proven before the client sends its key<br/>client verified before IP assignment]
     end
 
     subgraph "Encryption"
-        C[Iroh QUIC<br/>TLS 1.3]
+        C[Iroh QUIC<br/>TLS 1.3, ML-KEM-1024]
         E[Forward Secrecy]
     end
 
@@ -622,33 +631,51 @@ and the routing table already reveal locally.
 
 The protocol version is checked at two different layers. Both checks use the one number `VPN_PROTOCOL_VERSION` in `src/tunnel/signaling.rs`. The ALPN string and the user-facing version string are built from it. Starting with v0.0.78, `ezvpn --version` and the startup log print it after the package version (`X.Y.Z (protocol N)`). The C FFI exposes it as `ezvpn_protocol_version()` and JNI as `EzvpnNative.protocolVersion()`, which the apps show next to the core version, so the user can check that a client and a server match.
 
-- **ALPN/format version** — the advertised ALPN is the fixed value `ezvpn/N`, where `N` is the protocol version. A peer whose ALPN does not match exactly (e.g. the token-authenticated `ezvpn/7`, the reliable-stream `ezvpn/6`, or the token-bearing `ezvpn/4/<token>` of older builds) is rejected during QUIC ALPN negotiation, before any application streams are opened. It carries no embedded secret; access control rests on the server's iroh endpoint identity and the client's authentication keypair.
-- **Wire protocol version** — `VPN_PROTOCOL_VERSION` is also carried inside the application handshake. A peer that negotiates a matching ALPN but sends a mismatched wire protocol version is rejected during the handshake exchange, not during QUIC negotiation. The version check runs **before** authentication, so a pre-migration (token-bearing) peer is turned away at the version gate rather than failing credential validation.
+- **ALPN/format version** — the advertised ALPN is the fixed value `ezvpn/N`, where `N` is the protocol version. A peer whose ALPN does not match exactly (e.g. the Ed25519-authenticated `ezvpn/8`, the token-authenticated `ezvpn/7`, or the token-bearing `ezvpn/4/<token>` of older builds) is rejected during QUIC ALPN negotiation, before any application streams are opened. It carries no embedded secret; access control rests on the server's and the client's authentication keypairs.
+- **Wire protocol version** — `VPN_PROTOCOL_VERSION` is also carried inside the application handshake. A peer that negotiates a matching ALPN but sends a mismatched wire protocol version is rejected during the handshake exchange, not during QUIC negotiation. The version check runs **before** authentication, on the first message each side reads: the server checks the client's `AuthInit` before it proves anything, and the client checks the server's `ServerProof` before it looks at the proof.
 
-#### Client Authentication
+#### Mutual Authentication
 
-Clients authenticate with an ed25519 keypair in the shared
+The server and every client hold an ML-DSA-87 keypair in the shared
 [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys) format
-(`ed25519-sec:` / `ed25519-pub:` tokens, key files, and the
-`generate-auth-key` / `show-auth-key` CLI all live there — this repo only
-parses, signs, and verifies). The server keeps the accepted public keys in an
-ssh-`authorized_keys`-style file (`[auth] authorized_keys_file`).
+(`mldsa87-sec:` / `mldsa87-pub:` tokens, `SHA384:` fingerprints, key files, and
+the `generate-auth-key` / `show-auth-key` CLI all live there — this repo only
+parses, signs, and verifies). The server keeps its own key in a file
+(`[auth] auth_key_file`) and the accepted client public keys in an
+ssh-`authorized_keys`-style file (`[auth] authorized_keys_file`). A client
+pins the server's key by its fingerprint (`[auth] server_fingerprint`), which
+the server logs at startup.
 
-The client's iroh endpoint identity stays **ephemeral**, so the credential must
-be bound to the connection rather than to a long-lived endpoint id. In its
-`VpnHandshake` the client sends its public key, its claimed endpoint id, and an
-ed25519 signature over that endpoint id, domain-separated with the context
-string `ezvpn-client-auth-v1` (`src/auth.rs`) so an ezvpn signature can never
-be confused with one made by the same key for another FlexAccess application.
+The transcript is the shared one in
+[flexaccess-iroh](https://github.com/flexaccessdev/flexaccess-iroh/blob/main/docs/cryptography.md): a proof is an
+ML-DSA-87 signature of bytes both ends export from the connection's own TLS
+session (RFC 8446 §7.5), under a label of its direction and the context string
+`ezvpn-auth-v1` (`src/auth.rs`), so a proof verifies on that one connection
+only, never in the other direction, and never for another FlexAccess
+application sharing the key format. A proof is accepted only on a session whose
+key exchange was ML-KEM-1024. Neither proof rests on iroh's Ed25519 endpoint
+ids: the server's id locates it, and the client's stays **ephemeral**.
 
-The server (`VpnServer::verify_client_auth`, `src/tunnel/server.rs`) checks, in
-order, that:
+On the handshake stream (`src/tunnel/signaling.rs`):
 
-1. the claimed endpoint id parses and equals the connection's
-   TLS-authenticated `remote_id()` — so a captured handshake cannot be replayed
-   from another endpoint;
-2. the public key parses and is on the authorized-keys set;
-3. the signature verifies under that public key.
+1. The client opens the stream with an `AuthInit`, which carries the protocol
+   version and nothing about the client. (A QUIC stream reaches the peer only
+   with its first bytes, so the client has to write something.)
+2. The server answers with its `ServerProof`: its public key and its proof.
+3. The client checks that the key is the one its `server_fingerprint` names and
+   that the proof verifies. If not, or if what arrived cannot be a proof
+   (unreadable, or longer than one may be), it closes the connection and ends with a
+   permanent `AuthenticationFailed("server key not proven…")` — it has sent
+   neither its key, its proof, nor anything else, so a server that is not the
+   pinned one learns only what iroh's own handshake showed it (the client's
+   ephemeral endpoint id).
+   The close carries the application code `CLOSE_SERVER_KEY_NOT_PROVEN`, by
+   which a server logs that a client rejected its proof; a close's reason text
+   comes from a peer that has not authenticated and is never logged.
+4. The client sends its `VpnHandshake` with its public key and its proof. The
+   server (`verify_client_auth`, `src/tunnel/server.rs`) checks that the public
+   key parses and is on the authorized-keys set, and that the signature is its
+   proof of this connection.
 
 Each failure is logged with its specific reason, but the wire rejection stays
 generic (`"Public-key authentication failed"`). Verification happens before the
@@ -656,9 +683,9 @@ connection count is incremented and before any IP is allocated.
 
 `max_clients` therefore counts authenticated sessions only, and a connection
 that has not authenticated is bounded separately. It has `HANDSHAKE_TIMEOUT`
-(10 s, `src/transport/mod.rs`) from arriving to deliver its handshake message
-and take the reply, one deadline for the whole exchange, after which the
-server drops it. At most `MAX_PENDING_HANDSHAKES` (64, `src/tunnel/server.rs`)
+(10 s, `src/transport/mod.rs`) from arriving to send its `AuthInit`, take the
+server's proof, deliver its handshake message and take the reply, one deadline
+for the whole exchange, after which the server drops it. At most `MAX_PENDING_HANDSHAKES` (64, `src/tunnel/server.rs`)
 connections are in that state at once, and one arriving beyond them is refused
 at once, for its client to retry: the server keeps accepting while every place
 is taken, because a connection it left unaccepted would wait in the QUIC
@@ -685,8 +712,8 @@ address at once, and it is free for another client only when the last of them
 has let go.
 
 The client bounds its side of the handshake with the same timeout and treats
-running out, or being refused, as a recoverable error, so a server that
-accepts a connection and never answers is retried rather than waited on.
+running out as a recoverable error, so a server that accepts a connection and
+never answers is retried rather than waited on.
 
 ### Client Isolation
 
