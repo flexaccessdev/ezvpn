@@ -16,16 +16,19 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 /// spelled from it, so they cannot drift apart.
 macro_rules! vpn_protocol_version {
     () => {
-        8
+        9
     };
 }
 
 /// VPN protocol version.
 ///
-/// Version 8: the pre-shared auth token is replaced by an ed25519 public-key
-/// credential ([`ClientAuthPayload`]) in the shared flexaccess-keys format, so
-/// a pre-migration peer is turned away at the version check, before
-/// authentication, instead of failing token validation.
+/// Version 9: authentication is mutual and post-quantum. The client opens the
+/// handshake stream with an [`AuthInit`], the server proves an ML-DSA-87 key
+/// the client pinned ([`ServerProof`]), and only then does the client send its
+/// own proof ([`ClientAuthPayload`] in its [`VpnHandshake`]); each proof is a
+/// signature of the connection's TLS session, which is ML-KEM-1024 (see
+/// [`crate::auth`]). A peer on another version is turned away by the ALPN, or
+/// at the version check of the first message it sends, before authentication.
 ///
 /// Version 7 made each IP packet map directly to one unreliable, unordered QUIC
 /// datagram (WireGuard-style — see [`crate::tunnel::stream`]). The handshake
@@ -42,11 +45,11 @@ pub const VPN_PROTOCOL_VERSION: u16 = vpn_protocol_version!();
 /// during QUIC ALPN negotiation, before any application streams are opened.
 ///
 /// The trailing number is [`VPN_PROTOCOL_VERSION`]: a peer advertising a different ALPN segment
-/// (e.g. the token-authenticated `ezvpn/7` or the reliable-stream `ezvpn/6`)
+/// (e.g. the Ed25519-authenticated `ezvpn/8` or the token-authenticated `ezvpn/7`)
 /// no longer matches and QUIC negotiation rejects it before the handshake.
 pub const VPN_ALPN: &[u8] = concat!("ezvpn/", vpn_protocol_version!()).as_bytes();
 
-/// The package version with the protocol it speaks, e.g. `0.0.77 (protocol 8)`:
+/// The package version with the protocol it speaks, e.g. `0.0.79 (protocol 9)`:
 /// what `ezvpn --version` and the startup log print, so a user can compare a
 /// server and a client (CLI or app) at a glance. Releases interoperate exactly
 /// when the protocol numbers match, whatever their package versions.
@@ -57,31 +60,117 @@ pub const VERSION_WITH_PROTOCOL: &str = concat!(
     ")"
 );
 
+/// Reject a handshake message whose `version` is not [`VPN_PROTOCOL_VERSION`].
+fn check_version(what: &str, version: u16) -> VpnResult<()> {
+    if version != VPN_PROTOCOL_VERSION {
+        return Err(VpnError::Signaling(format!(
+            "Unsupported {what} protocol version: {version} (expected {VPN_PROTOCOL_VERSION})"
+        )));
+    }
+    Ok(())
+}
+
+/// Client → server: opens the handshake stream (the connection's first
+/// bi-stream).
+///
+/// It carries the protocol version and nothing else. A QUIC stream reaches the
+/// peer only with its first bytes, so the client has to write something for
+/// the server to answer, and everything it has to say about itself waits for
+/// the server's proof.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthInit {
+    /// Protocol version.
+    pub version: u16,
+}
+
+impl AuthInit {
+    pub fn new() -> Self {
+        Self {
+            version: VPN_PROTOCOL_VERSION,
+        }
+    }
+
+    /// Encode to bytes for transmission.
+    pub fn encode(&self) -> VpnResult<Vec<u8>> {
+        serde_json::to_vec(self)
+            .map_err(|e| VpnError::Signaling(format!("Failed to encode auth init: {}", e)))
+    }
+
+    /// Decode from bytes, validating the protocol version.
+    pub fn decode(data: &[u8]) -> VpnResult<Self> {
+        let init: Self = serde_json::from_slice(data)
+            .map_err(|e| VpnError::Signaling(format!("Failed to decode auth init: {}", e)))?;
+        check_version("auth init", init.version)?;
+        Ok(init)
+    }
+}
+
+impl Default for AuthInit {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Server → client, in answer to [`AuthInit`]: the server's authentication
+/// public key and its proof of this very connection (see [`crate::auth`]). The
+/// client checks both against the fingerprint it pinned before it sends
+/// anything else.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerProof {
+    /// Protocol version.
+    pub version: u16,
+    /// The server's authentication public key (`mldsa87-pub:...`).
+    pub public_key: String,
+    /// base64url ML-DSA-87 signature of the connection's TLS session under
+    /// that key (see [`crate::auth::sign_server_proof`]).
+    pub signature: String,
+}
+
+impl ServerProof {
+    pub fn new(public_key: String, signature: String) -> Self {
+        Self {
+            version: VPN_PROTOCOL_VERSION,
+            public_key,
+            signature,
+        }
+    }
+
+    /// Encode to bytes for transmission.
+    pub fn encode(&self) -> VpnResult<Vec<u8>> {
+        serde_json::to_vec(self)
+            .map_err(|e| VpnError::Signaling(format!("Failed to encode server proof: {}", e)))
+    }
+
+    /// Decode from bytes, validating the protocol version.
+    pub fn decode(data: &[u8]) -> VpnResult<Self> {
+        let proof: Self = serde_json::from_slice(data)
+            .map_err(|e| VpnError::Signaling(format!("Failed to decode server proof: {}", e)))?;
+        check_version("server proof", proof.version)?;
+        Ok(proof)
+    }
+}
+
 /// Public-key credential of a client's [`VpnHandshake`] (see [`crate::auth`]).
 ///
-/// Nothing in it is secret: the public key is meant to be displayed, the
-/// endpoint id is already TLS-visible, and the signature reveals nothing
-/// about the secret key — so `Debug` derives plainly.
+/// Nothing in it is secret: the public key is meant to be displayed and the
+/// signature reveals nothing about the secret key — so `Debug` derives
+/// plainly.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientAuthPayload {
-    /// The client's authentication public key (`ed25519-pub:...`), which
+    /// The client's authentication public key (`mldsa87-pub:...`), which
     /// must be on the server's authorized-keys file.
     pub public_key: String,
-    /// The iroh endpoint id this client claims to be connecting from (its
-    /// ephemeral endpoint identity). The server checks it against the
-    /// connection's TLS-authenticated `remote_id()`.
-    pub endpoint_id: String,
-    /// base64url ed25519 signature over the domain-separated `endpoint_id`
-    /// (see [`crate::auth::verify_endpoint_id_signature`]), binding the
-    /// credential to this connection so a captured handshake cannot be
-    /// replayed from another endpoint.
+    /// base64url ML-DSA-87 signature of the connection's TLS session under
+    /// that key (see [`crate::auth::sign_client_proof`]), so a captured
+    /// handshake proves nothing on any other connection.
     pub signature: String,
 }
 
 /// VPN handshake request from client to server.
 ///
-/// Sent over the iroh QUIC handshake bi-stream to initiate VPN setup; after
-/// the response, the bi-stream stays open as the control channel while IP
+/// Sent over the iroh QUIC handshake bi-stream once the server's
+/// [`ServerProof`] checked out, to initiate VPN setup; after the response,
+/// the bi-stream stays open as the control channel while IP
 /// packets ride unreliable datagrams. GSO is not negotiated: super-frames are
 /// never forwarded on the wire (they cannot fit in a datagram), and each side's
 /// TUN offload is a purely local concern.
@@ -117,13 +206,7 @@ impl VpnHandshake {
         let handshake: Self = serde_json::from_slice(data)
             .map_err(|e| VpnError::Signaling(format!("Failed to decode handshake: {}", e)))?;
 
-        if handshake.version != VPN_PROTOCOL_VERSION {
-            return Err(VpnError::Signaling(format!(
-                "Unsupported handshake protocol version: {} (expected {})",
-                handshake.version, VPN_PROTOCOL_VERSION
-            )));
-        }
-
+        check_version("handshake", handshake.version)?;
         Ok(handshake)
     }
 }
@@ -313,12 +396,7 @@ impl VpnHandshakeResponse {
         let response: Self = serde_json::from_slice(data)
             .map_err(|e| VpnError::Signaling(format!("Failed to decode response: {}", e)))?;
 
-        if response.version != VPN_PROTOCOL_VERSION {
-            return Err(VpnError::Signaling(format!(
-                "Unsupported handshake response protocol version: {} (expected {})",
-                response.version, VPN_PROTOCOL_VERSION
-            )));
-        }
+        check_version("handshake response", response.version)?;
 
         if !response.is_valid() {
             return Err(VpnError::Signaling(
@@ -362,8 +440,14 @@ pub async fn read_message<R: tokio::io::AsyncReadExt + Unpin>(
     Ok(data)
 }
 
-/// Maximum handshake message size (16 KB).
+/// Maximum handshake message size (16 KiB): room for the largest ones, a
+/// [`ServerProof`] or a [`VpnHandshake`] with its ML-DSA-87 public key and
+/// signature (about 9.7 KB), while still bounding a misbehaving peer.
 pub const MAX_HANDSHAKE_SIZE: usize = 16 * 1024;
+
+/// Maximum size of an [`AuthInit`], the one message a server reads from a
+/// peer it has proven nothing to yet: a version number and nothing else.
+pub const MAX_AUTH_INIT_SIZE: usize = 256;
 
 /// Message types for the reliable control channel (length-prefixed frames on
 /// the handshake stream that stays open — see [`crate::tunnel::stream`]).
@@ -470,30 +554,81 @@ impl From<DataMessageType> for u8 {
 mod tests {
     use super::*;
 
+    /// Tokens the size of real ones: an `mldsa87-pub:` key (3468 bytes) and a
+    /// base64url ML-DSA-87 signature (6170 bytes).
+    fn ml_dsa_87_sized() -> (String, String) {
+        (
+            format!("mldsa87-pub:{}", "k".repeat(3456)),
+            "s".repeat(6170),
+        )
+    }
+
     fn test_auth() -> ClientAuthPayload {
+        let (public_key, signature) = ml_dsa_87_sized();
         ClientAuthPayload {
-            public_key: "ed25519-pub:abc".to_string(),
-            endpoint_id: "endpointid".to_string(),
-            signature: "sig".to_string(),
+            public_key,
+            signature,
         }
     }
 
     #[test]
-    fn test_handshake_roundtrip() {
-        let handshake = VpnHandshake::new(12345, test_auth());
-        let encoded = handshake.encode().expect("encode handshake");
-        let decoded = VpnHandshake::decode(&encoded).expect("decode handshake");
+    fn test_auth_init_roundtrip() {
+        let encoded = AuthInit::new().encode().expect("encode auth init");
+        assert!(encoded.len() <= MAX_AUTH_INIT_SIZE);
+        let decoded = AuthInit::decode(&encoded).expect("decode auth init");
         assert_eq!(decoded.version, VPN_PROTOCOL_VERSION);
-        assert_eq!(decoded.device_id, 12345);
-        assert_eq!(decoded.auth.public_key, "ed25519-pub:abc");
-        assert_eq!(decoded.auth.endpoint_id, "endpointid");
-        assert_eq!(decoded.auth.signature, "sig");
     }
 
-    /// The version gate runs before any authentication, so a pre-migration
-    /// (token-bearing) peer is turned away without its credential being read.
+    #[test]
+    fn test_server_proof_roundtrip() {
+        let (public_key, signature) = ml_dsa_87_sized();
+        let proof = ServerProof::new(public_key.clone(), signature.clone());
+        let encoded = proof.encode().expect("encode server proof");
+        assert!(encoded.len() <= MAX_HANDSHAKE_SIZE);
+        let decoded = ServerProof::decode(&encoded).expect("decode server proof");
+        assert_eq!(decoded.version, VPN_PROTOCOL_VERSION);
+        assert_eq!(decoded.public_key, public_key);
+        assert_eq!(decoded.signature, signature);
+    }
+
+    #[test]
+    fn test_handshake_roundtrip() {
+        let (public_key, signature) = ml_dsa_87_sized();
+        let handshake = VpnHandshake::new(u64::MAX, test_auth());
+        let encoded = handshake.encode().expect("encode handshake");
+        assert!(encoded.len() <= MAX_HANDSHAKE_SIZE);
+        let decoded = VpnHandshake::decode(&encoded).expect("decode handshake");
+        assert_eq!(decoded.version, VPN_PROTOCOL_VERSION);
+        assert_eq!(decoded.device_id, u64::MAX);
+        assert_eq!(decoded.auth.public_key, public_key);
+        assert_eq!(decoded.auth.signature, signature);
+    }
+
+    /// The version gate runs before any authentication, on every message of
+    /// the handshake: the server turns a client away at its `AuthInit`, before
+    /// it proves anything to it, and a client turns a server away at its
+    /// `ServerProof`, before it looks at the proof.
     #[test]
     fn test_handshake_rejects_unsupported_version() {
+        let raw = serde_json::to_vec(&AuthInit {
+            version: VPN_PROTOCOL_VERSION - 1,
+        })
+        .expect("serialize auth init");
+        let err = AuthInit::decode(&raw).expect_err("old auth init should be rejected");
+        assert!(
+            err.to_string()
+                .contains("Unsupported auth init protocol version")
+        );
+
+        let mut proof = ServerProof::new("mldsa87-pub:abc".to_string(), "sig".to_string());
+        proof.version = VPN_PROTOCOL_VERSION - 1;
+        let raw = serde_json::to_vec(&proof).expect("serialize server proof");
+        let err = ServerProof::decode(&raw).expect_err("old server proof should be rejected");
+        assert!(
+            err.to_string()
+                .contains("Unsupported server proof protocol version")
+        );
+
         let raw = serde_json::to_vec(&VpnHandshake {
             version: 1,
             device_id: 7,

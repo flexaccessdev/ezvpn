@@ -18,7 +18,7 @@
 use crate::net::buffer::uninitialized_vec;
 // Not mobile-gated: `perform_handshake` is the shared connect path, used by the
 // mobile session too.
-use crate::auth::ClientKey;
+use crate::auth::{ClientKey, Fingerprint};
 use crate::config::VPN_MTU;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::config::VpnClientConfig;
@@ -39,8 +39,8 @@ use crate::transport::{HANDSHAKE_TIMEOUT, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT}
 use crate::tunnel::dns_proxy::{self, DnsProxyConfig};
 use crate::tunnel::offload::VirtioNetHdr;
 use crate::tunnel::signaling::{
-    ClientAuthPayload, DataMessageType, MAX_HANDSHAKE_SIZE, ServerAddrsMsg, VpnHandshake,
-    VpnHandshakeResponse, read_message, write_message,
+    AuthInit, ClientAuthPayload, DataMessageType, MAX_HANDSHAKE_SIZE, ServerAddrsMsg, ServerProof,
+    VpnHandshake, VpnHandshakeResponse, read_message, write_message,
 };
 use crate::tunnel::stream::{
     DATAGRAM_READ_BATCH, DATAGRAM_SEND_BATCH, DatagramSendOutcome, FRAME_ARENA_CHUNK, Frame,
@@ -339,8 +339,7 @@ impl VpnClient {
 
         // Perform handshake on the first bi-stream; it stays open as the
         // control stream afterwards.
-        let (server_info, data_send, data_recv) =
-            self.perform_handshake(&connection, endpoint.id()).await?;
+        let (server_info, data_send, data_recv) = self.perform_handshake(&connection).await?;
 
         // Monitor and report connection path changes (e.g., relay -> direct)
         let _path_watcher = watch_connection_paths(&connection, "Connection");
@@ -656,9 +655,12 @@ impl VpnClient {
     async fn perform_handshake(
         &self,
         connection: &iroh::endpoint::Connection,
-        own_id: EndpointId,
     ) -> VpnResult<(ServerInfo, SendStream, RecvStream)> {
-        perform_handshake(connection, self.device_id, &self.config.client_key, own_id).await
+        let keys = HandshakeKeys {
+            client_key: &self.config.client_key,
+            server_fingerprint: &self.config.server_fingerprint,
+        };
+        perform_handshake(connection, self.device_id, keys).await
     }
 
     /// Create and configure the TUN device.
@@ -797,26 +799,36 @@ impl VpnClient {
     }
 }
 
+/// What a client authenticates a connection with.
+#[derive(Clone, Copy)]
+pub(crate) struct HandshakeKeys<'a> {
+    /// The client's own key, proven to the server once the server's proof
+    /// checked out.
+    pub client_key: &'a ClientKey,
+    /// The fingerprint of the key the server must prove first.
+    pub server_fingerprint: &'a Fingerprint,
+}
+
 /// Perform the VPN handshake on `connection` and return the server-assigned
 /// network parameters plus the stream halves of the handshake bi-stream, which
 /// stays open as the control stream. The exchange is bounded by
 /// [`HANDSHAKE_TIMEOUT`].
 ///
-/// Shared by the desktop [`VpnClient`] and the iOS connect path
-/// ([`crate::tunnel::mobile`]): both open a bi-stream, send a [`VpnHandshake`]
-/// (advertising data-channel GSO), and parse the [`VpnHandshakeResponse`]. The
-/// `device_id` keys the server's idempotent IP allocation; `client_key` signs
-/// `own_id` (this client's own ephemeral endpoint id) so the credential is
-/// bound to this connection and cannot be replayed from another endpoint.
+/// Shared by the desktop [`VpnClient`] and the mobile connect path
+/// ([`crate::tunnel::mobile`]): both open a bi-stream with an [`AuthInit`],
+/// check the server's [`ServerProof`] against `keys.server_fingerprint`, and
+/// only then send a [`VpnHandshake`] and parse the [`VpnHandshakeResponse`].
+/// The `device_id` keys the server's idempotent IP allocation;
+/// `keys.client_key` signs the connection's TLS session, so the credential
+/// proves nothing on any other connection.
 pub(crate) async fn perform_handshake(
     connection: &Connection,
     device_id: u64,
-    client_key: &ClientKey,
-    own_id: EndpointId,
+    keys: HandshakeKeys<'_>,
 ) -> VpnResult<(ServerInfo, SendStream, RecvStream)> {
     handshake_within(
         HANDSHAKE_TIMEOUT,
-        exchange_handshake(connection, device_id, client_key, own_id),
+        exchange_handshake(connection, device_id, keys),
     )
     .await
 }
@@ -841,24 +853,45 @@ async fn handshake_within<T>(
 async fn exchange_handshake(
     connection: &Connection,
     device_id: u64,
-    client_key: &ClientKey,
-    own_id: EndpointId,
+    keys: HandshakeKeys<'_>,
 ) -> VpnResult<(ServerInfo, SendStream, RecvStream)> {
     // Open the bidirectional stream used for the handshake and, once the
-    // response is in, as the control stream.
+    // response is in, as the control stream. A stream reaches the server only
+    // with its first bytes, and those say nothing about this client.
     let (mut send, mut recv) = connection
         .open_bi()
         .await
         .map_err(|e| VpnError::Signaling(format!("Failed to open stream: {}", e)))?;
+    write_message(&mut send, &AuthInit::new().encode()?).await?;
+
+    // The server proves its key first. Nothing about this client, its key
+    // and proof included, is sent to a server that has not proven the pinned
+    // key on this very connection.
+    let proof = ServerProof::decode(&read_message(&mut recv, MAX_HANDSHAKE_SIZE).await?)?;
+    if !crate::auth::verify_server_proof(
+        keys.server_fingerprint,
+        connection,
+        &proof.public_key,
+        &proof.signature,
+    ) {
+        connection.close(0u32.into(), b"server key not proven");
+        return Err(VpnError::AuthenticationFailed(format!(
+            "server key not proven: the server did not prove the key with fingerprint {} \
+             on this connection. Check server_fingerprint against the fingerprint the \
+             server logs at startup.",
+            keys.server_fingerprint
+        )));
+    }
 
     // Send handshake. GSO is not negotiated (IP packets ride datagrams, which
     // never carry offload super-frames); each side's TUN offload is local.
+    let signature = crate::auth::sign_client_proof(keys.client_key, connection)
+        .map_err(|e| VpnError::Signaling(format!("Failed to prove the client key: {e:#}")))?;
     let handshake = VpnHandshake::new(
         device_id,
         ClientAuthPayload {
-            public_key: client_key.public_str(),
-            endpoint_id: own_id.to_string(),
-            signature: crate::auth::sign_endpoint_id(client_key, &own_id),
+            public_key: keys.client_key.public_str(),
+            signature,
         },
     );
 
@@ -2509,7 +2542,7 @@ mod tests {
         Endpoint::builder(iroh::endpoint::presets::Empty)
             .relay_mode(iroh::RelayMode::Disabled)
             .transport_config(crate::transport::build_quic_transport_config(side).unwrap())
-            .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .crypto_provider(flexaccess_iroh::crypto::crypto_provider())
             .alpns(vec![crate::tunnel::signaling::VPN_ALPN.to_vec()])
             .bind()
             .await
@@ -2537,8 +2570,13 @@ mod tests {
             .connect(server.addr(), crate::tunnel::signaling::VPN_ALPN)
             .await
             .expect("connect to server");
-        let key = ClientKey::generate().expect("client key");
-        let exchange = exchange_handshake(&conn, 1, &key, client.id());
+        let key = crate::auth::test_support::client_key(42);
+        let pinned = crate::auth::test_support::server_key(1).fingerprint();
+        let keys = HandshakeKeys {
+            client_key: &key,
+            server_fingerprint: &pinned,
+        };
+        let exchange = exchange_handshake(&conn, 1, keys);
         let result =
             tokio::time::timeout(Duration::from_secs(5), handshake_within(LIMIT, exchange))
                 .await
@@ -2564,11 +2602,27 @@ mod tests {
         for full in [true, false] {
             let server = loopback_endpoint(iroh::endpoint::Side::Server).await;
             let client = loopback_endpoint(iroh::endpoint::Side::Client).await;
+            let server_key = crate::auth::test_support::server_key(1);
+            let pinned = server_key.fingerprint();
             let acceptor = server.clone();
             let rejecting = tokio::spawn(async move {
                 let incoming = acceptor.accept().await.expect("incoming connection");
                 let conn = incoming.await.expect("accept connection");
-                let (mut send, _recv) = conn.accept_bi().await.expect("accept_bi");
+                let (mut send, mut recv) = conn.accept_bi().await.expect("accept_bi");
+                // The server proves its key, then turns the client away.
+                read_message(&mut recv, MAX_HANDSHAKE_SIZE)
+                    .await
+                    .expect("auth init");
+                let proof = ServerProof::new(
+                    server_key.public_str(),
+                    crate::auth::sign_server_proof(&server_key, &conn).expect("server proof"),
+                );
+                write_message(&mut send, &proof.encode().unwrap())
+                    .await
+                    .expect("send the proof");
+                read_message(&mut recv, MAX_HANDSHAKE_SIZE)
+                    .await
+                    .expect("handshake");
                 let response = if full {
                     VpnHandshakeResponse::rejected_for_now("Server full")
                 } else {
@@ -2584,8 +2638,12 @@ mod tests {
                 .connect(server.addr(), crate::tunnel::signaling::VPN_ALPN)
                 .await
                 .expect("connect to server");
-            let key = ClientKey::generate().expect("client key");
-            let exchange = exchange_handshake(&conn, 1, &key, client.id());
+            let key = crate::auth::test_support::client_key(42);
+            let keys = HandshakeKeys {
+                client_key: &key,
+                server_fingerprint: &pinned,
+            };
+            let exchange = exchange_handshake(&conn, 1, keys);
             let err = tokio::time::timeout(Duration::from_secs(5), exchange)
                 .await
                 .expect("the handshake was never answered")

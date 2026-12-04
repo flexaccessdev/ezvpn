@@ -20,7 +20,6 @@ use iroh::{
     Endpoint, RelayMode,
     endpoint::{Side, presets},
 };
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
@@ -55,7 +54,7 @@ async fn bind_endpoint(side: Side) -> Endpoint {
     Endpoint::builder(presets::Empty)
         .relay_mode(RelayMode::Disabled)
         .transport_config(build_quic_transport_config(side).expect("transport config"))
-        .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .crypto_provider(flexaccess_iroh::crypto::crypto_provider())
         .alpns(vec![TEST_ALPN.to_vec()])
         .bind()
         .await

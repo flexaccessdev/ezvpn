@@ -5,6 +5,7 @@
 //! tunnels for each connected client. IP packets are framed and sent
 //! directly over the encrypted iroh QUIC connection.
 
+use crate::auth::{AuthorizedKeys, ServerKey};
 use crate::config::{Ip6Strategy, VPN_MTU, VpnServerConfig, validate_ip6_strategy};
 use crate::control::{ClientEntry, ServerStatsView, ServerStatus, StatusSnapshot};
 use crate::error::{VpnError, VpnResult};
@@ -16,8 +17,8 @@ use crate::transport::paths::{format_connection_paths, watch_connection_paths};
 use crate::transport::{HANDSHAKE_TIMEOUT, HEARTBEAT_TIMEOUT, SERVER_ADDR_PUBLISH_INTERVAL};
 use crate::tunnel::offload::VirtioNetHdr;
 use crate::tunnel::signaling::{
-    ClientAuthPayload, DataMessageType, MAX_HANDSHAKE_SIZE, ServerAddrsMsg, VpnHandshake,
-    VpnHandshakeResponse, read_message, write_message,
+    AuthInit, ClientAuthPayload, DataMessageType, MAX_AUTH_INIT_SIZE, MAX_HANDSHAKE_SIZE,
+    ServerAddrsMsg, ServerProof, VpnHandshake, VpnHandshakeResponse, read_message, write_message,
 };
 use crate::tunnel::stream::{
     DATAGRAM_READ_BATCH, DatagramSendOutcome, FRAME_ARENA_CHUNK, Frame, MAX_FRAME_BODY, classify,
@@ -26,10 +27,11 @@ use crate::tunnel::stream::{
 };
 use bytes::{Bytes, BytesMut};
 use dashmap::DashMap;
+use flexaccess_iroh::flexaccess_keys::PublicKey;
 use flexaccess_iroh::relay_failover::fail_over_home_relay;
 use futures::StreamExt;
 use ipnet::{Ipv4Net, Ipv6Net};
-use iroh::endpoint::{Connection, Incoming, RecvStream, SendStream};
+use iroh::endpoint::{Connection, ConnectionError, Incoming, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointId, Watcher};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -1236,48 +1238,6 @@ impl VpnServer {
         }
     }
 
-    /// Verify a client's public-key credential: the claimed endpoint id must
-    /// equal the connection's TLS-authenticated `remote_id`, the signature must
-    /// verify under the presented public key, and the key must be on the
-    /// authorized-keys set. Failures are logged (with the reason) but the wire
-    /// rejection stays generic.
-    fn verify_client_auth(&self, auth: &ClientAuthPayload, remote_id: &EndpointId) -> bool {
-        let claimed = match auth.endpoint_id.parse::<EndpointId>() {
-            Ok(claimed) => claimed,
-            Err(e) => {
-                log::warn!("Client {remote_id} sent an unparseable claimed endpoint id: {e}");
-                return false;
-            }
-        };
-        if claimed != *remote_id {
-            log::warn!(
-                "Client {remote_id} claimed a different endpoint id ({claimed}) in its \
-                 auth payload"
-            );
-            return false;
-        }
-        let public = match auth.public_key.parse::<flexaccess_keys::PublicKey>() {
-            Ok(public) => public,
-            Err(e) => {
-                log::warn!("Client {remote_id} sent an invalid public key: {e}");
-                return false;
-            }
-        };
-        if !self.config.authorized_keys.contains(&public) {
-            log::warn!(
-                "Client {remote_id} presented a key that is not on the authorized-keys \
-                 file: {}",
-                auth.public_key
-            );
-            return false;
-        }
-        if !crate::auth::verify_endpoint_id_signature(&public, remote_id, &auth.signature) {
-            log::warn!("Client {remote_id} sent an invalid auth signature");
-            return false;
-        }
-        true
-    }
-
     /// Handle an incoming VPN connection. `pending` is held until the
     /// handshake has been answered, one way or the other.
     async fn handle_connection(
@@ -1289,7 +1249,7 @@ impl VpnServer {
         endpoint: Endpoint,
     ) -> VpnResult<()> {
         let (connection, mut send, recv, handshake) =
-            receive_handshake(incoming, pending.deadline).await?;
+            receive_handshake(incoming, pending.deadline, &self.config.server_key).await?;
         let remote_id = connection.remote_id();
 
         log::debug!(
@@ -1300,7 +1260,7 @@ impl VpnServer {
 
         // Verify the client's public-key credential. Failures are logged with
         // the specific reason; the wire rejection stays generic.
-        if !self.verify_client_auth(&handshake.auth, &remote_id) {
+        if !verify_client_auth(&self.config.authorized_keys, &handshake.auth, &connection) {
             let response = VpnHandshakeResponse::rejected("Public-key authentication failed");
             if let Err(e) = pending.reject(&mut send, response).await {
                 log::debug!("Client {remote_id} was not told of its rejection: {e}");
@@ -2372,13 +2332,47 @@ fn admit_handshake(
     Some((incoming, pending))
 }
 
+/// Verify a client's public-key credential: the presented key must be on the
+/// `authorized_keys` set, and the signature must be its proof of this
+/// connection's TLS session. Failures are logged (with the reason) but the
+/// wire rejection stays generic.
+fn verify_client_auth(
+    authorized_keys: &AuthorizedKeys,
+    auth: &ClientAuthPayload,
+    connection: &Connection,
+) -> bool {
+    let remote_id = connection.remote_id();
+    let public = match auth.public_key.parse::<PublicKey>() {
+        Ok(public) => public,
+        Err(e) => {
+            log::warn!("Client {remote_id} sent an invalid public key: {e}");
+            return false;
+        }
+    };
+    if !authorized_keys.contains(&public) {
+        log::warn!(
+            "Client {remote_id} presented a key that is not on the authorized-keys file: {}",
+            public.fingerprint()
+        );
+        return false;
+    }
+    if !crate::auth::verify_client_proof(&public, connection, &auth.signature) {
+        log::warn!("Client {remote_id} sent an invalid auth signature");
+        return false;
+    }
+    true
+}
+
 /// Take a new connection as far as its client's handshake message: the QUIC
 /// handshake, the stream the client opens (which stays open as the control
-/// stream), and the message on it, all before `deadline`. Running out of time
-/// drops the connection, which closes it.
+/// stream), the client's [`AuthInit`] on it, this server's proof of
+/// `server_key` in answer, and the handshake message the client sends once it
+/// has checked that proof, all before `deadline`. Running out of time drops
+/// the connection, which closes it.
 async fn receive_handshake(
     incoming: Incoming,
     deadline: tokio::time::Instant,
+    server_key: &ServerKey,
 ) -> VpnResult<(Connection, SendStream, RecvStream, VpnHandshake)> {
     tokio::time::timeout_at(deadline, async {
         let connection = incoming
@@ -2386,11 +2380,35 @@ async fn receive_handshake(
             .map_err(|e| VpnError::Signaling(format!("Failed to accept connection: {}", e)))?;
         log::debug!("New VPN connection from {}", connection.remote_id());
 
-        let (send, mut recv) = connection
+        let (mut send, mut recv) = connection
             .accept_bi()
             .await
             .map_err(|e| VpnError::Signaling(format!("Failed to accept stream: {}", e)))?;
-        let handshake_data = read_message(&mut recv, MAX_HANDSHAKE_SIZE).await?;
+        // The version is checked before this server proves anything.
+        AuthInit::decode(&read_message(&mut recv, MAX_AUTH_INIT_SIZE).await?)?;
+        let signature = crate::auth::sign_server_proof(server_key, &connection)
+            .map_err(|e| VpnError::Signaling(format!("Failed to prove the server key: {e:#}")))?;
+        let proof = ServerProof::new(server_key.public_str(), signature);
+        write_message(&mut send, &proof.encode()?).await?;
+
+        let handshake_data = match read_message(&mut recv, MAX_HANDSHAKE_SIZE).await {
+            Ok(data) => data,
+            // A client that does not find the key it pinned in the proof says
+            // so as it leaves, which is what its operator has to be told: the
+            // read alone only reports a lost connection.
+            Err(e) => {
+                return Err(match connection.close_reason() {
+                    Some(ConnectionError::ApplicationClosed(close)) => {
+                        VpnError::Signaling(format!(
+                            "Client {} left after this server's proof: {}",
+                            connection.remote_id(),
+                            String::from_utf8_lossy(&close.reason)
+                        ))
+                    }
+                    _ => e,
+                });
+            }
+        };
         let handshake = VpnHandshake::decode(&handshake_data)?;
         Ok((connection, send, recv, handshake))
     })
@@ -2552,6 +2570,8 @@ fn extract_udp_ports(packet: &[u8]) -> Option<(u16, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::test_support::{authorized_keys, client_key, server_key};
+    use crate::tunnel::client::{HandshakeKeys, perform_handshake};
 
     /// Helper to create a random EndpointId for testing
     fn random_endpoint_id() -> EndpointId {
@@ -3437,28 +3457,45 @@ mod tests {
         Endpoint::builder(iroh::endpoint::presets::Empty)
             .relay_mode(iroh::RelayMode::Disabled)
             .transport_config(crate::transport::build_quic_transport_config(side).unwrap())
-            .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .crypto_provider(flexaccess_iroh::crypto::crypto_provider())
             .alpns(vec![crate::tunnel::signaling::VPN_ALPN.to_vec()])
             .bind()
             .await
             .unwrap()
     }
 
+    /// How far a client that never finishes its handshake gets.
+    #[derive(Debug, Clone, Copy)]
+    enum Stall {
+        /// It opens no stream.
+        NoStream,
+        /// It stops three bytes into the length prefix of its `AuthInit`.
+        PartialAuthInit,
+        /// It sends its `AuthInit`, takes the server's proof, and says no
+        /// more.
+        AfterServerProof,
+    }
+
     /// A connection whose client sends no handshake is dropped when the limit
-    /// is up, whether the client opened no stream or stopped partway into its
-    /// message.
+    /// is up, whether the client opened no stream, stopped partway into its
+    /// first message, or went quiet once the server had proven its key.
     #[tokio::test]
     async fn test_connection_without_handshake_is_dropped() {
         const LIMIT: Duration = Duration::from_millis(300);
         const PATIENCE: Duration = Duration::from_secs(5);
 
-        for partial_message in [false, true] {
+        for stall in [
+            Stall::NoStream,
+            Stall::PartialAuthInit,
+            Stall::AfterServerProof,
+        ] {
             let server = loopback_endpoint(iroh::endpoint::Side::Server).await;
             let client = loopback_endpoint(iroh::endpoint::Side::Client).await;
             let acceptor = server.clone();
             let received = tokio::spawn(async move {
                 let incoming = acceptor.accept().await.expect("incoming connection");
-                receive_handshake(incoming, tokio::time::Instant::now() + LIMIT)
+                let server_key = server_key(1);
+                receive_handshake(incoming, tokio::time::Instant::now() + LIMIT, &server_key)
                     .await
                     .map(|_| ())
             });
@@ -3467,15 +3504,26 @@ mod tests {
                 .connect(server.addr(), crate::tunnel::signaling::VPN_ALPN)
                 .await
                 .expect("connect to server");
-            // Three of the four bytes of a length prefix.
-            let _stream = if partial_message {
-                let (mut send, recv) = conn.open_bi().await.expect("open_bi");
-                send.write_all(&[0, 0, 0])
-                    .await
-                    .expect("write partial prefix");
-                Some((send, recv))
-            } else {
-                None
+            let _stream = match stall {
+                Stall::NoStream => None,
+                Stall::PartialAuthInit => {
+                    let (mut send, recv) = conn.open_bi().await.expect("open_bi");
+                    send.write_all(&[0, 0, 0])
+                        .await
+                        .expect("write partial prefix");
+                    Some((send, recv))
+                }
+                Stall::AfterServerProof => {
+                    let (mut send, mut recv) = conn.open_bi().await.expect("open_bi");
+                    write_message(&mut send, &AuthInit::new().encode().unwrap())
+                        .await
+                        .expect("write auth init");
+                    let proof = read_message(&mut recv, MAX_HANDSHAKE_SIZE)
+                        .await
+                        .expect("the server's proof");
+                    ServerProof::decode(&proof).expect("decode the server's proof");
+                    Some((send, recv))
+                }
             };
 
             let result = tokio::time::timeout(PATIENCE, received)
@@ -3484,7 +3532,7 @@ mod tests {
                 .expect("server task");
             assert!(
                 matches!(result, Err(VpnError::Signaling(ref m)) if m.contains("No handshake within")),
-                "partial_message={partial_message}: {result:?}"
+                "{stall:?}: {result:?}"
             );
             // `server` is still held here, so what closes the connection is
             // the server dropping it, not its endpoint going away.
@@ -3494,6 +3542,160 @@ mod tests {
             client.close().await;
             server.close().await;
         }
+    }
+
+    /// What one handshake between a real client and a real server ends in.
+    struct Outcome {
+        /// What the client's handshake returned.
+        client: VpnResult<()>,
+        /// Whether the server got a handshake message at all, and if so
+        /// whether it took the key in it.
+        server: VpnResult<bool>,
+        /// Whether the client closed the connection itself.
+        closed_by_client: bool,
+    }
+
+    /// Run the client's handshake against the server's: the server holds
+    /// `server_key` and authorizes `authorized`, the client pins `pinned` and
+    /// presents `presented`.
+    async fn handshake(
+        server_key: crate::auth::ServerKey,
+        authorized: AuthorizedKeys,
+        pinned: crate::auth::Fingerprint,
+        presented: crate::auth::ClientKey,
+    ) -> Outcome {
+        const PATIENCE: Duration = Duration::from_secs(5);
+
+        let server = loopback_endpoint(iroh::endpoint::Side::Server).await;
+        let client = loopback_endpoint(iroh::endpoint::Side::Client).await;
+        let acceptor = server.clone();
+        let serving = tokio::spawn(async move {
+            let incoming = acceptor.accept().await.expect("incoming connection");
+            let (incoming, pending) =
+                admit_handshake(incoming, &Arc::new(Semaphore::new(1)), PATIENCE)
+                    .expect("a free place");
+            let (connection, mut send, _recv, handshake) =
+                match receive_handshake(incoming, pending.deadline, &server_key).await {
+                    Ok(received) => received,
+                    Err(e) => return (Err(e), None),
+                };
+            let admitted = verify_client_auth(&authorized, &handshake.auth, &connection);
+            let response = if admitted {
+                VpnHandshakeResponse::accepted(
+                    "10.0.0.2".parse().unwrap(),
+                    "10.0.0.1/32".parse().unwrap(),
+                    "10.0.0.1".parse().unwrap(),
+                )
+            } else {
+                VpnHandshakeResponse::rejected("Public-key authentication failed")
+            };
+            if admitted {
+                pending.reply(&mut send, &response).await.expect("reply");
+            } else {
+                pending.reject(&mut send, response).await.expect("reject");
+            }
+            (Ok(admitted), Some(connection))
+        });
+
+        let conn = client
+            .connect(server.addr(), crate::tunnel::signaling::VPN_ALPN)
+            .await
+            .expect("connect to server");
+        let keys = HandshakeKeys {
+            client_key: &presented,
+            server_fingerprint: &pinned,
+        };
+        let result = tokio::time::timeout(PATIENCE, perform_handshake(&conn, 7, keys))
+            .await
+            .expect("the handshake never ended")
+            .map(|_| ());
+        let closed_by_client = matches!(
+            conn.close_reason(),
+            Some(iroh::endpoint::ConnectionError::LocallyClosed)
+        );
+        let (served, _connection) = tokio::time::timeout(PATIENCE, serving)
+            .await
+            .expect("the server's handshake never ended")
+            .expect("server task");
+
+        client.close().await;
+        server.close().await;
+        Outcome {
+            client: result,
+            server: served,
+            closed_by_client,
+        }
+    }
+
+    /// A client that pins the server's key and holds an authorized key gets
+    /// through: both proofs are made and checked on the one connection.
+    #[tokio::test]
+    async fn test_handshake_authenticates_both_ways() {
+        let server = server_key(1);
+        let alice = client_key(42);
+        let outcome = handshake(
+            server.clone(),
+            authorized_keys(&[&alice]),
+            server.fingerprint(),
+            alice,
+        )
+        .await;
+        outcome.client.expect("the client's handshake");
+        assert!(outcome.server.expect("the server's handshake"));
+        assert!(!outcome.closed_by_client);
+    }
+
+    /// A client whose key is not on the authorized-keys file is told so, and
+    /// does not try again.
+    #[tokio::test]
+    async fn test_handshake_refuses_an_unauthorized_key() {
+        let server = server_key(1);
+        let alice = client_key(42);
+        let outcome = handshake(
+            server.clone(),
+            authorized_keys(&[&alice]),
+            server.fingerprint(),
+            client_key(99),
+        )
+        .await;
+        let err = outcome.client.expect_err("an unauthorized key was let in");
+        assert!(
+            matches!(err, VpnError::AuthenticationFailed(ref m) if m.contains("Public-key authentication failed")),
+            "{err:?}"
+        );
+        assert!(!err.is_recoverable());
+        assert!(!outcome.server.expect("the server's handshake"));
+    }
+
+    /// A server that proves a key other than the one the client pinned gets
+    /// nothing more from it: the client closes the connection without sending
+    /// its key, its proof or a handshake, and gives up for good.
+    #[tokio::test]
+    async fn test_client_sends_nothing_to_a_server_it_did_not_pin() {
+        let alice = client_key(42);
+        let outcome = handshake(
+            server_key(2),
+            authorized_keys(&[&alice]),
+            server_key(1).fingerprint(),
+            alice,
+        )
+        .await;
+        let err = outcome
+            .client
+            .expect_err("a server proving another key was trusted");
+        assert!(
+            matches!(err, VpnError::AuthenticationFailed(ref m) if m.contains("server key not proven")),
+            "{err:?}"
+        );
+        assert!(!err.is_recoverable());
+        assert!(outcome.closed_by_client);
+        // The server never got a handshake message to judge, and its log
+        // says why the client left.
+        let served = outcome.server.expect_err("the server got a handshake");
+        assert!(
+            matches!(served, VpnError::Signaling(ref m) if m.contains("server key not proven")),
+            "{served:?}"
+        );
     }
 
     /// A connection arriving while every handshake place is taken is refused
@@ -3583,7 +3785,7 @@ mod tests {
                     .stream_receive_window(0u32.into())
                     .build(),
             )
-            .crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .crypto_provider(flexaccess_iroh::crypto::crypto_provider())
             .bind()
             .await
             .unwrap();

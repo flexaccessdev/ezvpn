@@ -1,7 +1,8 @@
 //! ezvpn
 //!
 //! IP-over-QUIC VPN tunnel via iroh P2P connections.
-//! Uses ed25519 client keypairs for access control and TLS 1.3/QUIC for
+//! Uses ML-DSA-87 keypairs, proven by the server and by each client, for
+//! access control and TLS 1.3/QUIC with an ML-KEM-1024 key exchange for
 //! encryption.
 //!
 //! This is the library crate. The desktop CLI (`src/main.rs`) and the Apple
@@ -25,7 +26,7 @@ compile_error!("ezvpn only supports Linux, macOS, Windows, iOS, and Android");
 
 // Re-exported so downstream consumers (the FFI layers, the CLI) can name the
 // shared key types without depending on the git crate themselves.
-pub use flexaccess_keys;
+pub use flexaccess_iroh::flexaccess_keys;
 
 pub mod auth;
 pub mod config;

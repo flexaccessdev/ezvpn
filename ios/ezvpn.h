@@ -49,11 +49,12 @@ uint16_t ezvpn_protocol_version(void);
  * Generate a fresh client authentication keypair.
  *
  * out_buf/out_len : caller buffer. On success receives
- *   {"created":"<UTC>","public_key":"ed25519-pub:...",
- *    "secret_key":"ed25519-sec:..."}
+ *   {"created":"<UTC>","public_key":"mldsa87-pub:...",
+ *    "secret_key":"mldsa87-sec:..."}
  *   Store the secret key in the keychain and pass it back as the config's
  *   auth_key; show the public key (never a secret) so the user can put it on
- *   the server's authorized_keys file.
+ *   the server's authorized_keys file. An ML-DSA-87 public key is about 3.5 KB
+ *   of text: give the document 4 KiB.
  *
  * Returns 1 on success, 0 if out_buf is too small or key generation failed
  * (system RNG unavailable, in which case out_buf holds the error message).
@@ -64,12 +65,12 @@ uint16_t ezvpn_protocol_version(void);
 int ezvpn_generate_client_key(char *out_buf, size_t out_len);
 
 /*
- * Derive the public key ("ed25519-pub:...") of a stored secret key, so the app
+ * Derive the public key ("mldsa87-pub:...") of a stored secret key, so the app
  * can display it without persisting it separately.
  *
- * secret_key : NUL-terminated UTF-8 "ed25519-sec:..." token.
- * out_buf/out_len : receives the public key on success, or an error message on
- *   failure. Always NUL-terminated.
+ * secret_key : NUL-terminated UTF-8 "mldsa87-sec:..." token.
+ * out_buf/out_len : receives the public key (about 3.5 KB: give it 4 KiB) on
+ *   success, or an error message on failure. Always NUL-terminated.
  *
  * Returns 1 on success, 0 on failure (invalid secret, or out_buf too small —
  * in which case out_buf holds truncated output rather than a diagnostic).
@@ -80,12 +81,16 @@ int ezvpn_client_public_key(const char *secret_key, char *out_buf, size_t out_le
  * Connect to the server and perform the handshake.
  *
  * config_json : NUL-terminated UTF-8 JSON, e.g.
- *   {"server_node_id":"<id>","auth_key":"ed25519-sec:...",
+ *   {"server_node_id":"<id>","server_fingerprint":"SHA384:...",
+ *    "auth_key":"mldsa87-sec:...",
  *    "relay_urls":[],"relay_auth_token":null,
  *    "relay_quic_addr_discovery":null,
  *    "routes":["10.0.0.0/8"],"routes6":["fd00::/8"]}
- *   auth_key is the client's ed25519 secret key; its public half must be on
- *   the server's authorized_keys file. It and server_node_id are required;
+ *   auth_key is the client's ML-DSA-87 secret key; its public half must be on
+ *   the server's authorized_keys file. server_fingerprint is the fingerprint
+ *   of the server's authentication key, as the server logs it at startup: the
+ *   server has to prove that key on every connection before the client sends
+ *   it anything, its own key included. Both and server_node_id are required;
  *   relay_urls, relay_auth_token, relay_quic_addr_discovery, routes, routes6,
  *   and exclude_direct_paths are optional.
  *   An optional "dns_proxy" object is accepted only by the Android build (the

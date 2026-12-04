@@ -59,7 +59,7 @@ use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId};
 use rand::RngExt;
 
-use crate::auth::ClientKey;
+use crate::auth::{ClientKey, Fingerprint};
 use crate::config::VPN_MTU;
 use crate::error::{VpnError, VpnResult};
 use crate::net::device::TunDevice;
@@ -68,7 +68,7 @@ use crate::transport::endpoint::{
     create_client_endpoint,
 };
 use crate::tunnel::client::{
-    ServerInfo, calculate_backoff, collect_local_iroh_udp_ports, collect_relay_ips,
+    HandshakeKeys, ServerInfo, calculate_backoff, collect_local_iroh_udp_ports, collect_relay_ips,
     overlapping_underlay_excludes, perform_handshake, run_tunnel,
 };
 use crate::tunnel::dns_proxy::DnsProxyConfig;
@@ -93,6 +93,10 @@ pub type SessionEvents = Arc<dyn Fn(SessionEvent) + Send + Sync>;
 pub struct MobileConfig {
     /// Server's iroh endpoint id (node id), as a string.
     pub server_node_id: String,
+    /// Fingerprint of the server's authentication key (`SHA384:...`), which
+    /// the server must prove on every connection before the client sends
+    /// anything else.
+    pub server_fingerprint: Fingerprint,
     /// Client authentication keypair; its public half must be on the server's
     /// authorized-keys file.
     pub client_key: ClientKey,
@@ -184,6 +188,7 @@ pub struct MobileSession {
     closes: PendingCloses,
     /// Server address dialed on connect and on every reconnect.
     server_addr: EndpointAddr,
+    server_fingerprint: Fingerprint,
     client_key: ClientKey,
     relay_config: RelayConfig,
     routes: Vec<Ipv4Net>,
@@ -239,7 +244,10 @@ impl MobileSession {
             &endpoint,
             addr.clone(),
             device_id,
-            &cfg.client_key,
+            HandshakeKeys {
+                client_key: &cfg.client_key,
+                server_fingerprint: &cfg.server_fingerprint,
+            },
             &cfg.relay_config,
             &cfg.routes,
             &cfg.routes6,
@@ -258,6 +266,7 @@ impl MobileSession {
             endpoint,
             closes,
             server_addr: addr,
+            server_fingerprint: cfg.server_fingerprint,
             client_key: cfg.client_key,
             relay_config: cfg.relay_config,
             routes: cfg.routes,
@@ -359,7 +368,10 @@ impl MobileSession {
                     &self.endpoint,
                     self.server_addr.clone(),
                     self.device_id,
-                    &self.client_key,
+                    HandshakeKeys {
+                        client_key: &self.client_key,
+                        server_fingerprint: &self.server_fingerprint,
+                    },
                     &self.relay_config,
                     &self.routes,
                     &self.routes6,
@@ -405,14 +417,14 @@ async fn establish(
     endpoint: &Endpoint,
     addr: EndpointAddr,
     device_id: u64,
-    client_key: &ClientKey,
+    keys: HandshakeKeys<'_>,
     relay_config: &RelayConfig,
     routes: &[Ipv4Net],
     routes6: &[Ipv6Net],
 ) -> VpnResult<Link> {
     let connection = connect_with_timeout(endpoint, addr).await?;
     let (server_info, data_send, data_recv) =
-        perform_handshake(&connection, device_id, client_key, endpoint.id()).await?;
+        perform_handshake(&connection, device_id, keys).await?;
 
     // `perform_handshake` already guarantees at least one family was
     // assigned, so IPv4-only, IPv6-only, and dual-stack all pass here.

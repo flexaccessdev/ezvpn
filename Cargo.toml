@@ -26,23 +26,30 @@ dashmap = "6"
 dirs = "7"
 env_logger = "0.11"
 etherparse = "0.21"
-# Shared FlexAccess auth key format (`ed25519-sec:` / `ed25519-pub:` tokens,
-# key files, authorized-keys parsing). Key generation is the standalone
-# `flexaccess-keys` CLI; this library only parses, signs, and verifies.
-flexaccess-keys = { git = "https://github.com/flexaccessdev/flexaccess-keys", tag = "v0.0.2", default-features = false }
 futures = "0.3"
 ipnet = { version = "2", features = ["serde"] }
 # Shared iroh transport layer (RelayConfig + per-relay probe, endpoint
-# build/rebuild, home-relay watchdog, endpoint-bound auth transcript). No
-# `mdns` feature: ezvpn runs no local-network discovery. `relay-health` is the
-# custom-relay `/healthz` check the status views show (see `transport::paths`).
-flexaccess-iroh = { git = "https://github.com/flexaccessdev/flexaccess-iroh", tag = "v0.0.29", features = ["relay-health"] }
+# build/rebuild, home-relay watchdog, the ML-KEM-1024 TLS provider and the
+# mutual, session-bound ML-DSA-87 auth transcript). No `mdns` feature: ezvpn
+# runs no local-network discovery. `relay-health` is the custom-relay
+# `/healthz` check the status views show (see `transport::paths`). The shared
+# FlexAccess auth key format (`mldsa87-sec:` / `mldsa87-pub:` tokens, `SHA384:`
+# fingerprints, key files, authorized-keys parsing) comes through its
+# `flexaccess_keys` re-export, so ezvpn signs and verifies with exactly the
+# version the transcript does. Key generation is the standalone
+# `flexaccess-keys` CLI.
+flexaccess-iroh = { git = "https://github.com/flexaccessdev/flexaccess-iroh", tag = "v0.0.31", features = ["relay-health"] }
 # Redirected to the fork below via `[patch.crates-io]`, which also covers the
 # shared crate's own `iroh` dependency so the graph holds a single `iroh`.
+# iroh's default features, with the aws-lc-rs TLS backend in place of ring (as
+# flexaccess-iroh requires: only aws-lc-rs has the ML-KEM-1024 key exchange);
+# keeping ring out leaves rustls one process-default provider.
 # `unstable-custom-transports` only makes the path-selector API public, for the
 # client's `exclude_direct_paths` selector (src/transport/path_selector.rs).
-iroh = { version = "1.5.0", features = ["unstable-custom-transports"] }
-noq-proto = "1.5.0"
+iroh = { version = "1.6.0", default-features = false, features = ["metrics", "fast-apple-datapath", "portmapper", "tls-aws-lc-rs", "unstable-custom-transports"] }
+# The congestion-controller configs handed to iroh; must be the noq-proto iroh
+# itself builds against. Its default features would pull in ring.
+noq-proto = { version = "1.6.0", default-features = false }
 n0-watcher = "1.0.1"
 log = "0.4"
 libc = "0.2"
@@ -52,7 +59,7 @@ serde_json = "1"
 sha2 = "0.11"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
-toml = "1.1.8"
+toml = "1.2.3"
 tun = { version = "0.8", features = ["async"] }
 url = "2"
 
@@ -102,8 +109,6 @@ ndk-context = "0.1"
 [dev-dependencies]
 mock_instant = "0.6"
 rand_chacha = "0.10"
-# The crypto provider for the test endpoint in tests/stream_over_iroh.rs.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 tempfile = "3.27.0"
 
 [profile.release]
@@ -117,11 +122,11 @@ panic = "abort"
 # resolves to the same package (see flexaccess-iroh's README, "Consumers on a
 # fork of iroh"). Cargo.lock pins each tested branch commit.
 [patch.crates-io]
-# Forked from iroh v1.5.0. Preserves established-path transport backpressure so
+# Forked from iroh v1.6.0. Preserves established-path transport backpressure so
 # noq retains and retries the transmit instead of treating a local discard as
 # successful, and wraps the noq fork's `try_send_many_datagrams`.
-iroh = { git = "https://github.com/flexaccessdev/iroh.git", branch = "ezvpn-1.5.0" }
-# Forked from noq v1.5.0. Stamps each received batch as it is read rather than
+iroh = { git = "https://github.com/flexaccessdev/iroh.git", branch = "ezvpn-1.6.0" }
+# Forked from noq v1.6.0. Stamps each received batch as it is read rather than
 # once per endpoint-driver poll, and makes BBRv3 skip a non-positive RTT
 # sample: a stale receive timestamp read as a zero RTT, which the 10 s min-RTT
 # filter held, zeroing the BDP and leaving the congestion window erratic on
@@ -143,10 +148,10 @@ iroh = { git = "https://github.com/flexaccessdev/iroh.git", branch = "ezvpn-1.5.
 # connection, so that one task no longer carries a connection's whole send
 # path (see docs/Architecture.md, "Throughput Design"). All three crates come
 # from the fork so the graph holds a single `noq-udp`.
-noq = { git = "https://github.com/flexaccessdev/noq.git", branch = "ezvpn-1.5.0" }
-noq-proto = { git = "https://github.com/flexaccessdev/noq.git", branch = "ezvpn-1.5.0" }
-noq-udp = { git = "https://github.com/flexaccessdev/noq.git", branch = "ezvpn-1.5.0" }
-# Forked from netwatch v0.20.2 (n0-computer/net-tools). Sizes iroh's UDP
+noq = { git = "https://github.com/flexaccessdev/noq.git", branch = "ezvpn-1.6.0" }
+noq-proto = { git = "https://github.com/flexaccessdev/noq.git", branch = "ezvpn-1.6.0" }
+noq-udp = { git = "https://github.com/flexaccessdev/noq.git", branch = "ezvpn-1.6.0" }
+# Forked from netwatch v0.20.3 (n0-computer/net-tools). Sizes iroh's UDP
 # socket buffers with SO_RCVBUFFORCE/SO_SNDBUFFORCE when the process holds
 # CAP_NET_ADMIN (the VPN runs as root), so Linux's default
 # net.core.rmem_max/wmem_max (~208 KiB) no longer caps the 7 MiB request and
@@ -159,4 +164,4 @@ noq-udp = { git = "https://github.com/flexaccessdev/noq.git", branch = "ezvpn-1.
 # multi-queue NIC with XPS an unconnected socket's queue follows the sending
 # thread's CPU, which reorders the tunnel's packets (see docs/Architecture.md,
 # "Throughput Design").
-netwatch = { git = "https://github.com/flexaccessdev/net-tools.git", branch = "ezvpn-0.20.2" }
+netwatch = { git = "https://github.com/flexaccessdev/net-tools.git", branch = "ezvpn-0.20.3" }

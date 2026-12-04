@@ -26,10 +26,13 @@
 //!
 //! `routes`/`routes6` are the split-tunnel prefixes; they drive the
 //! overlapping-server-address bypass. `auth_key` (the client's
-//! `ed25519-sec:...` secret key, whose public half must be on the server's
-//! authorized-keys file) and `server_node_id` are required; `relay_urls`,
-//! `relay_auth_token`, `relay_quic_addr_discovery`, `routes`, and `routes6`
-//! are all optional.
+//! `mldsa87-sec:...` secret key, whose public half must be on the server's
+//! authorized-keys file), `server_node_id` and `server_fingerprint` (the
+//! `SHA384:...` fingerprint of the server's authentication key, as the server
+//! logs it at startup; the server has to prove that key on every connection
+//! before the client sends it anything, its own key included) are required;
+//! `relay_urls`, `relay_auth_token`, `relay_quic_addr_discovery`, `routes`,
+//! and `routes6` are all optional.
 //! `relay_auth_token` is the shared bearer token for the custom relays (sent as
 //! `Authorization: Bearer <token>`); it is only valid together with
 //! `relay_urls` and is rejected with the default relays.
@@ -42,7 +45,8 @@
 //! ```json
 //! {
 //!   "server_node_id": "<iroh endpoint id>",
-//!   "auth_key": "ed25519-sec:...",
+//!   "server_fingerprint": "SHA384:...",
+//!   "auth_key": "mldsa87-sec:...",
 //!   "relay_urls": ["https://relay.example/"],
 //!   "relay_auth_token": "<optional shared relay bearer token>",
 //!   "relay_quic_addr_discovery": null,
@@ -136,7 +140,10 @@ pub struct EzvpnHandle {
 #[derive(Deserialize)]
 struct FfiConfig {
     server_node_id: String,
-    /// The client's secret key (`ed25519-sec:...`); the app stores it in the
+    /// Fingerprint of the server's authentication key (`SHA384:...`), which
+    /// the server must prove before the client sends anything else.
+    server_fingerprint: String,
+    /// The client's secret key (`mldsa87-sec:...`); the app stores it in the
     /// iOS keychain and passes it here at start.
     auth_key: String,
     #[serde(default)]
@@ -301,7 +308,7 @@ pub extern "C" fn ezvpn_protocol_version() -> u16 {
 }
 
 /// Generate a fresh client authentication keypair. Writes
-/// `{"created":"<UTC>","public_key":"ed25519-pub:...","secret_key":"ed25519-sec:..."}`
+/// `{"created":"<UTC>","public_key":"mldsa87-pub:...","secret_key":"mldsa87-sec:..."}`
 /// to `out_buf`. The app stores the secret key in the keychain and shows the
 /// public key (never a secret) for the user to put on the server's
 /// authorized-keys file.
@@ -331,7 +338,7 @@ pub unsafe extern "C" fn ezvpn_generate_client_key(out_buf: *mut c_char, out_len
     }
 }
 
-/// Derive the public key (`ed25519-pub:...`) of a stored secret key, so the app
+/// Derive the public key (`mldsa87-pub:...`) of a stored secret key, so the app
 /// can display it unmasked without persisting it separately. Writes the public
 /// key string to `out_buf` on success (returns 1), or an error message
 /// (returns 0) for an invalid secret. A too-small `out_buf` also returns 0, but
@@ -449,10 +456,13 @@ pub(crate) fn connect_inner(json: &str) -> Result<(EzvpnHandle, String), String>
         cfg.relay_quic_addr_discovery,
     )
     .map_err(|e| format!("{e:#}"))?;
+    let server_fingerprint = crate::auth::parse_fingerprint(&cfg.server_fingerprint)
+        .map_err(|e| format!("invalid server_fingerprint: {e:#}"))?;
     let client_key = crate::auth::ClientKey::from_secret_str(cfg.auth_key.trim())
         .map_err(|e| format!("invalid auth key: {e:#}"))?;
     let ios_config = MobileConfig {
         server_node_id: cfg.server_node_id,
+        server_fingerprint,
         client_key,
         relay_config: relay_config.clone(),
         routes: parse_routes::<Ipv4Net>(&cfg.routes, "IPv4 route")?,
@@ -798,11 +808,18 @@ pub unsafe extern "C" fn ezvpn_stop(handle: *mut EzvpnHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ffi_common::test_support::{check_key_exports, cstr};
+    use crate::ffi_common::test_support::{check_key_exports, check_refused_secret_keys, cstr};
 
+    // Makes a key, which is aws-lc's work: C code that Miri cannot call.
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn key_exports_honor_buffer_contracts() {
         check_key_exports(ezvpn_generate_client_key, ezvpn_client_public_key);
+    }
+
+    #[test]
+    fn public_key_export_refuses_bad_secrets() {
+        check_refused_secret_keys(ezvpn_client_public_key);
     }
 
     #[test]

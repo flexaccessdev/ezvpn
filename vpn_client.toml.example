@@ -40,12 +40,22 @@ role = "vpnclient"
 # ============================================================================
 # Authentication (REQUIRED)
 # ============================================================================
-# The client authenticates with an ed25519 keypair it generates itself. Give the
-# server operator the key's public half; they put it on the server's
-# authorized_keys_file.
+# Authentication is mutual, with ML-DSA-87 keypairs: on every connection the
+# server proves its own key first, and the client sends its key only to a
+# server that proved the one named here.
 #
 # Key management lives in the standalone flexaccess-keys CLI
-# (https://github.com/flexaccessdev/flexaccess-keys):
+# (https://github.com/flexaccessdev/flexaccess-keys).
+
+# Fingerprint of the server's authentication key. Get it from the server
+# operator: the server logs it at startup, and
+# `flexaccess-keys show-auth-key --private-key-file <server key> --fingerprint`
+# prints it.
+server_fingerprint = "SHA384:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+# The client's own keypair, which it generates itself. Give the server
+# operator the key's public half; they put it on the server's
+# authorized_keys_file.
 #   flexaccess-keys generate-auth-key "alice laptop" -o client.key
 #   flexaccess-keys show-auth-key --private-key-file client.key   # public entry
 #
