@@ -449,6 +449,12 @@ pub const MAX_HANDSHAKE_SIZE: usize = 16 * 1024;
 /// peer it has proven nothing to yet: a version number and nothing else.
 pub const MAX_AUTH_INIT_SIZE: usize = 256;
 
+/// Application close code of a client leaving a server that did not prove the
+/// key the client pins. The server tells its operator from the code alone:
+/// the reason text of a close comes from a peer it has not authenticated, and
+/// never reaches its log. Every other close is code 0.
+pub const CLOSE_SERVER_KEY_NOT_PROVEN: u32 = 1;
+
 /// Message types for the reliable control channel (length-prefixed frames on
 /// the handshake stream that stays open — see [`crate::tunnel::stream`]).
 ///

@@ -17,8 +17,9 @@ use crate::transport::paths::{format_connection_paths, watch_connection_paths};
 use crate::transport::{HANDSHAKE_TIMEOUT, HEARTBEAT_TIMEOUT, SERVER_ADDR_PUBLISH_INTERVAL};
 use crate::tunnel::offload::VirtioNetHdr;
 use crate::tunnel::signaling::{
-    AuthInit, ClientAuthPayload, DataMessageType, MAX_AUTH_INIT_SIZE, MAX_HANDSHAKE_SIZE,
-    ServerAddrsMsg, ServerProof, VpnHandshake, VpnHandshakeResponse, read_message, write_message,
+    AuthInit, CLOSE_SERVER_KEY_NOT_PROVEN, ClientAuthPayload, DataMessageType, MAX_AUTH_INIT_SIZE,
+    MAX_HANDSHAKE_SIZE, ServerAddrsMsg, ServerProof, VpnHandshake, VpnHandshakeResponse,
+    read_message, write_message,
 };
 use crate::tunnel::stream::{
     DATAGRAM_READ_BATCH, DatagramSendOutcome, FRAME_ARENA_CHUNK, Frame, MAX_FRAME_BODY, classify,
@@ -31,7 +32,7 @@ use flexaccess_iroh::flexaccess_keys::PublicKey;
 use flexaccess_iroh::relay_failover::fail_over_home_relay;
 use futures::StreamExt;
 use ipnet::{Ipv4Net, Ipv6Net};
-use iroh::endpoint::{Connection, ConnectionError, Incoming, RecvStream, SendStream};
+use iroh::endpoint::{Connection, ConnectionError, Incoming, RecvStream, SendStream, VarInt};
 use iroh::{Endpoint, EndpointId, Watcher};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -2394,15 +2395,19 @@ async fn receive_handshake(
         let handshake_data = match read_message(&mut recv, MAX_HANDSHAKE_SIZE).await {
             Ok(data) => data,
             // A client that does not find the key it pinned in the proof says
-            // so as it leaves, which is what its operator has to be told: the
-            // read alone only reports a lost connection.
+            // so as it leaves, by its close code, which is what this server's
+            // operator has to be told: the read alone only reports a lost
+            // connection. The close's reason text is the word of a peer that
+            // has not authenticated, and stays out of the log.
             Err(e) => {
                 return Err(match connection.close_reason() {
-                    Some(ConnectionError::ApplicationClosed(close)) => {
+                    Some(ConnectionError::ApplicationClosed(close))
+                        if close.error_code == VarInt::from_u32(CLOSE_SERVER_KEY_NOT_PROVEN) =>
+                    {
                         VpnError::Signaling(format!(
-                            "Client {} left after this server's proof: {}",
-                            connection.remote_id(),
-                            String::from_utf8_lossy(&close.reason)
+                            "Client {} left after this server's proof: the server key it pins \
+                             (its server_fingerprint) is not this server's",
+                            connection.remote_id()
                         ))
                     }
                     _ => e,
@@ -3693,7 +3698,7 @@ mod tests {
         // says why the client left.
         let served = outcome.server.expect_err("the server got a handshake");
         assert!(
-            matches!(served, VpnError::Signaling(ref m) if m.contains("server key not proven")),
+            matches!(served, VpnError::Signaling(ref m) if m.contains("is not this server's")),
             "{served:?}"
         );
     }

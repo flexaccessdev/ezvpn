@@ -39,8 +39,8 @@ use crate::transport::{HANDSHAKE_TIMEOUT, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT}
 use crate::tunnel::dns_proxy::{self, DnsProxyConfig};
 use crate::tunnel::offload::VirtioNetHdr;
 use crate::tunnel::signaling::{
-    AuthInit, ClientAuthPayload, DataMessageType, MAX_HANDSHAKE_SIZE, ServerAddrsMsg, ServerProof,
-    VpnHandshake, VpnHandshakeResponse, read_message, write_message,
+    AuthInit, CLOSE_SERVER_KEY_NOT_PROVEN, ClientAuthPayload, DataMessageType, MAX_HANDSHAKE_SIZE,
+    ServerAddrsMsg, ServerProof, VpnHandshake, VpnHandshakeResponse, read_message, write_message,
 };
 use crate::tunnel::stream::{
     DATAGRAM_READ_BATCH, DATAGRAM_SEND_BATCH, DatagramSendOutcome, FRAME_ARENA_CHUNK, Frame,
@@ -867,19 +867,32 @@ async fn exchange_handshake(
     // The server proves its key first. Nothing about this client, its key
     // and proof included, is sent to a server that has not proven the pinned
     // key on this very connection.
-    let proof = ServerProof::decode(&read_message(&mut recv, MAX_HANDSHAKE_SIZE).await?)?;
-    if !crate::auth::verify_server_proof(
-        keys.server_fingerprint,
-        connection,
-        &proof.public_key,
-        &proof.signature,
-    ) {
-        connection.close(0u32.into(), b"server key not proven");
-        return Err(VpnError::AuthenticationFailed(format!(
-            "server key not proven: the server did not prove the key with fingerprint {} \
-             on this connection. Check server_fingerprint against the fingerprint the \
-             server logs at startup.",
+    // A proof that arrived whole and cannot be read is as final as one that
+    // does not verify: only a failed read is a network error worth a retry.
+    let proof = read_message(&mut recv, MAX_HANDSHAKE_SIZE).await?;
+    let unproven = match ServerProof::decode(&proof) {
+        Ok(proof)
+            if crate::auth::verify_server_proof(
+                keys.server_fingerprint,
+                connection,
+                &proof.public_key,
+                &proof.signature,
+            ) =>
+        {
+            None
+        }
+        Ok(_) => Some(format!(
+            "the server did not prove the key with fingerprint {} on this connection. \
+             Check server_fingerprint against the fingerprint the server logs at startup.",
             keys.server_fingerprint
+        )),
+        Err(VpnError::Signaling(why)) => Some(why),
+        Err(e) => Some(e.to_string()),
+    };
+    if let Some(why) = unproven {
+        connection.close(CLOSE_SERVER_KEY_NOT_PROVEN.into(), b"server key not proven");
+        return Err(VpnError::AuthenticationFailed(format!(
+            "server key not proven: {why}"
         )));
     }
 
@@ -2661,6 +2674,69 @@ mod tests {
 
             conn.close(0u32.into(), b"done");
             rejecting.await.expect("server task");
+            client.close().await;
+            server.close().await;
+        }
+    }
+
+    /// A proof that arrives whole but cannot be read ends the client like one
+    /// that does not verify, where it used to be retried for ever, and the
+    /// server is told by the close code.
+    #[tokio::test]
+    async fn test_an_unreadable_server_proof_is_final() {
+        use crate::tunnel::signaling::VPN_PROTOCOL_VERSION;
+
+        let server_key = crate::auth::test_support::server_key(1);
+        let pinned = server_key.fingerprint();
+        let mut other_version = ServerProof::new(server_key.public_str(), String::new());
+        other_version.version = VPN_PROTOCOL_VERSION + 1;
+        for proof in [b"not a proof".to_vec(), other_version.encode().unwrap()] {
+            let server = loopback_endpoint(iroh::endpoint::Side::Server).await;
+            let client = loopback_endpoint(iroh::endpoint::Side::Client).await;
+            let acceptor = server.clone();
+            let proving = tokio::spawn(async move {
+                let incoming = acceptor.accept().await.expect("incoming connection");
+                let conn = incoming.await.expect("accept connection");
+                let (mut send, mut recv) = conn.accept_bi().await.expect("accept_bi");
+                read_message(&mut recv, MAX_HANDSHAKE_SIZE)
+                    .await
+                    .expect("auth init");
+                write_message(&mut send, &proof)
+                    .await
+                    .expect("send the proof");
+                conn.closed().await
+            });
+
+            let conn = client
+                .connect(server.addr(), crate::tunnel::signaling::VPN_ALPN)
+                .await
+                .expect("connect to server");
+            let key = crate::auth::test_support::client_key(42);
+            let keys = HandshakeKeys {
+                client_key: &key,
+                server_fingerprint: &pinned,
+            };
+            let exchange = exchange_handshake(&conn, 1, keys);
+            let err = tokio::time::timeout(Duration::from_secs(5), exchange)
+                .await
+                .expect("the handshake was never answered")
+                .err()
+                .expect("an unreadable proof");
+            assert!(
+                matches!(err, VpnError::AuthenticationFailed(ref m) if m.starts_with("server key not proven")),
+                "{err:?}"
+            );
+            assert!(!err.is_recoverable(), "{err:?}");
+
+            let closed = proving.await.expect("server task");
+            assert!(
+                matches!(
+                    closed,
+                    iroh::endpoint::ConnectionError::ApplicationClosed(ref close)
+                        if close.error_code == CLOSE_SERVER_KEY_NOT_PROVEN.into()
+                ),
+                "{closed:?}"
+            );
             client.close().await;
             server.close().await;
         }
