@@ -5,6 +5,7 @@
 - Rust is kept as `cargo fmt` formats it under `rustfmt.toml`, and CI checks it.
 - after touching `unsafe` code, run it under Miri on each OS that compiles it: `scripts/miri.sh` on Linux and on macvm, `scripts/miri.ps1` on windows-ci-build. For new unsafe that stays off the network and the TUN device, add its test to `scripts/miri-tests.txt`.
 - after touching Windows-gated code (`cfg(windows)`, `src/ffi_windows.rs`, `build-windows.ps1`), run `pwsh -File ci/windows/remote.ps1`: the CI workflow's Windows jobs (clippy, the debug ezvpn.dll build) against the working tree on the Windows CI VM, through ../devtools. `remote.ps1 fetch dist/windows tmp/windows-dll` brings the built DLL and header back.
+- do not benchmark relay-only throughput, and do not propose it: the public relays rate-limit, so the numbers swing between near zero and about 100 Mbit/s whatever the build. Report a relay-path behavior change as a finding from the code; a check that a relay-only tunnel comes up and passes traffic is not a benchmark.
 - user guides live on flexaccess.dev (source: `../flexaccess.dev/src/guides/ezvpn/`, published at https://flexaccess.dev/ezvpn/); after a user-facing change (CLI flags, config keys, defaults, behavior), check whether those guides need updating. Development docs (`docs/`, the example configs) stay in this repo; link a guide by its absolute site URL with the section anchor rather than copying its text back here.
 
 # Design notes
