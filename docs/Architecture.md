@@ -573,9 +573,10 @@ The security model is private-resource access, not anonymity. Public-key
 authentication of the server and of the client, and QUIC/TLS encryption,
 protect the tunnel from unauthorized peers and keep VPN payloads confidential
 from iroh relays. The key exchange (ML-KEM-1024) and both authentication
-signatures (ML-DSA-87) are post-quantum algorithms, so traffic recorded today
-is not opened by a later quantum computer, and neither is authentication
-forged by one. The cryptography is the shared layer's:
+signatures (ML-DSA-87) are post-quantum algorithms, chosen so that traffic
+recorded today stays confidential, and authentication unforgeable, against a
+future quantum computer, as far as those algorithms hold: they resist the
+attacks known today, which is not a proof that none will be found. The cryptography is the shared layer's:
 [flexaccess-iroh's cryptography notes](https://github.com/flexaccessdev/flexaccess-iroh/blob/main/docs/cryptography.md) list what is and is not
 post-quantum (relay TLS and iroh's Ed25519 endpoint ids are not).
 Relays and discovery services may still see metadata such as participating
