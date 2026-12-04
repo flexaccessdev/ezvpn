@@ -32,7 +32,9 @@ use flexaccess_iroh::flexaccess_keys::PublicKey;
 use flexaccess_iroh::relay_failover::fail_over_home_relay;
 use futures::StreamExt;
 use ipnet::{Ipv4Net, Ipv6Net};
-use iroh::endpoint::{Connection, ConnectionError, Incoming, RecvStream, SendStream, VarInt};
+use iroh::endpoint::{
+    ConnectingError, Connection, ConnectionError, Incoming, RecvStream, SendStream, VarInt,
+};
 use iroh::{Endpoint, EndpointId, Watcher};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -2364,6 +2366,22 @@ fn verify_client_auth(
     true
 }
 
+/// A connection error for the log, without the reason text of a close. That
+/// text is the peer's own, and a peer that has not authenticated could put
+/// anything into the log with it, control characters included. The close code
+/// stays.
+fn close_without_reason(e: &ConnectionError) -> String {
+    match e {
+        ConnectionError::ApplicationClosed(close) => {
+            format!("closed by peer (code {})", close.error_code)
+        }
+        ConnectionError::ConnectionClosed(close) => {
+            format!("aborted by peer ({})", close.error_code)
+        }
+        e => e.to_string(),
+    }
+}
+
 /// Take a new connection as far as its client's handshake message: the QUIC
 /// handshake, the stream the client opens (which stays open as the control
 /// stream), the client's [`AuthInit`] on it, this server's proof of
@@ -2376,15 +2394,21 @@ async fn receive_handshake(
     server_key: &ServerKey,
 ) -> VpnResult<(Connection, SendStream, RecvStream, VpnHandshake)> {
     tokio::time::timeout_at(deadline, async {
-        let connection = incoming
-            .await
-            .map_err(|e| VpnError::Signaling(format!("Failed to accept connection: {}", e)))?;
+        let connection = incoming.await.map_err(|e| {
+            let why = match &e {
+                ConnectingError::ConnectionError { source, .. } => close_without_reason(source),
+                e => e.to_string(),
+            };
+            VpnError::Signaling(format!("Failed to accept connection: {why}"))
+        })?;
         log::debug!("New VPN connection from {}", connection.remote_id());
 
-        let (mut send, mut recv) = connection
-            .accept_bi()
-            .await
-            .map_err(|e| VpnError::Signaling(format!("Failed to accept stream: {}", e)))?;
+        let (mut send, mut recv) = connection.accept_bi().await.map_err(|e| {
+            VpnError::Signaling(format!(
+                "Failed to accept stream: {}",
+                close_without_reason(&e)
+            ))
+        })?;
         // The version is checked before this server proves anything.
         AuthInit::decode(&read_message(&mut recv, MAX_AUTH_INIT_SIZE).await?)?;
         let signature = crate::auth::sign_server_proof(server_key, &connection)
@@ -2394,19 +2418,19 @@ async fn receive_handshake(
 
         let handshake_data = match read_message(&mut recv, MAX_HANDSHAKE_SIZE).await {
             Ok(data) => data,
-            // A client that does not find the key it pinned in the proof says
-            // so as it leaves, by its close code, which is what this server's
-            // operator has to be told: the read alone only reports a lost
-            // connection. The close's reason text is the word of a peer that
-            // has not authenticated, and stays out of the log.
+            // A client that rejects the proof (most often because it pins
+            // another key) says so as it leaves, by its close code, which is
+            // what this server's operator has to be told: the read alone only
+            // reports a lost connection. The close's reason text is the word
+            // of a peer that has not authenticated, and stays out of the log.
             Err(e) => {
                 return Err(match connection.close_reason() {
                     Some(ConnectionError::ApplicationClosed(close))
                         if close.error_code == VarInt::from_u32(CLOSE_SERVER_KEY_NOT_PROVEN) =>
                     {
                         VpnError::Signaling(format!(
-                            "Client {} left after this server's proof: the server key it pins \
-                             (its server_fingerprint) is not this server's",
+                            "Client {} rejected this server's proof and left. Check its \
+                             server_fingerprint against this server's key fingerprint.",
                             connection.remote_id()
                         ))
                     }
@@ -3698,7 +3722,7 @@ mod tests {
         // says why the client left.
         let served = outcome.server.expect_err("the server got a handshake");
         assert!(
-            matches!(served, VpnError::Signaling(ref m) if m.contains("is not this server's")),
+            matches!(served, VpnError::Signaling(ref m) if m.contains("rejected this server's proof")),
             "{served:?}"
         );
     }
@@ -3978,5 +4002,20 @@ mod tests {
 
         client.close().await;
         server.close().await;
+    }
+
+    /// What a peer wrote as its reason for closing never reaches the log: a
+    /// connection that has not authenticated could forge log lines with it.
+    #[test]
+    fn test_a_close_reason_stays_out_of_the_log() {
+        let closed = ConnectionError::ApplicationClosed(iroh::endpoint::ApplicationClose {
+            error_code: 7u32.into(),
+            reason: bytes::Bytes::from_static(b"\x1b[2J\nforged line"),
+        });
+        assert_eq!(close_without_reason(&closed), "closed by peer (code 7)");
+        assert_eq!(
+            close_without_reason(&ConnectionError::TimedOut),
+            ConnectionError::TimedOut.to_string()
+        );
     }
 }

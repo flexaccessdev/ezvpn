@@ -867,10 +867,13 @@ async fn exchange_handshake(
     // The server proves its key first. Nothing about this client, its key
     // and proof included, is sent to a server that has not proven the pinned
     // key on this very connection.
-    // A proof that arrived whole and cannot be read is as final as one that
-    // does not verify: only a failed read is a network error worth a retry.
-    let proof = read_message(&mut recv, MAX_HANDSHAKE_SIZE).await?;
-    let unproven = match ServerProof::decode(&proof) {
+    // What arrives and is no proof (too long, unreadable, another version) is
+    // as final as a proof that does not verify: only a failed read is a
+    // network error worth a retry.
+    let proof = read_message(&mut recv, MAX_HANDSHAKE_SIZE)
+        .await
+        .and_then(|proof| ServerProof::decode(&proof));
+    let unproven = match proof {
         Ok(proof)
             if crate::auth::verify_server_proof(
                 keys.server_fingerprint,
@@ -887,7 +890,7 @@ async fn exchange_handshake(
             keys.server_fingerprint
         )),
         Err(VpnError::Signaling(why)) => Some(why),
-        Err(e) => Some(e.to_string()),
+        Err(e) => return Err(e),
     };
     if let Some(why) = unproven {
         connection.close(CLOSE_SERVER_KEY_NOT_PROVEN.into(), b"server key not proven");
@@ -2679,9 +2682,10 @@ mod tests {
         }
     }
 
-    /// A proof that arrives whole but cannot be read ends the client like one
-    /// that does not verify, where it used to be retried for ever, and the
-    /// server is told by the close code.
+    /// What arrives in place of a proof and cannot be one (unreadable, another
+    /// version, longer than a proof may be) ends the client like a proof that
+    /// does not verify, where it used to be retried for ever, and the server
+    /// is told by the close code.
     #[tokio::test]
     async fn test_an_unreadable_server_proof_is_final() {
         use crate::tunnel::signaling::VPN_PROTOCOL_VERSION;
@@ -2690,7 +2694,13 @@ mod tests {
         let pinned = server_key.fingerprint();
         let mut other_version = ServerProof::new(server_key.public_str(), String::new());
         other_version.version = VPN_PROTOCOL_VERSION + 1;
-        for proof in [b"not a proof".to_vec(), other_version.encode().unwrap()] {
+        let framed = |message: &[u8]| [&(message.len() as u32).to_be_bytes(), message].concat();
+        let too_long = (MAX_HANDSHAKE_SIZE as u32 + 1).to_be_bytes().to_vec();
+        for frame in [
+            framed(b"not a proof"),
+            framed(&other_version.encode().unwrap()),
+            too_long,
+        ] {
             let server = loopback_endpoint(iroh::endpoint::Side::Server).await;
             let client = loopback_endpoint(iroh::endpoint::Side::Client).await;
             let acceptor = server.clone();
@@ -2701,9 +2711,7 @@ mod tests {
                 read_message(&mut recv, MAX_HANDSHAKE_SIZE)
                     .await
                     .expect("auth init");
-                write_message(&mut send, &proof)
-                    .await
-                    .expect("send the proof");
+                send.write_all(&frame).await.expect("send the proof");
                 conn.closed().await
             });
 

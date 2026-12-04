@@ -420,6 +420,10 @@ pub async fn write_message<W: tokio::io::AsyncWriteExt + Unpin>(
 }
 
 /// Helper to read a length-prefixed message.
+///
+/// A read that fails is [`VpnError::Network`]. A length prefix over
+/// `max_size` is [`VpnError::Signaling`]: what the peer sent, which a retry
+/// does not change (the client's handshake tells the two apart).
 pub async fn read_message<R: tokio::io::AsyncReadExt + Unpin>(
     reader: &mut R,
     max_size: usize,
@@ -449,10 +453,11 @@ pub const MAX_HANDSHAKE_SIZE: usize = 16 * 1024;
 /// peer it has proven nothing to yet: a version number and nothing else.
 pub const MAX_AUTH_INIT_SIZE: usize = 256;
 
-/// Application close code of a client leaving a server that did not prove the
-/// key the client pins. The server tells its operator from the code alone:
-/// the reason text of a close comes from a peer it has not authenticated, and
-/// never reaches its log. Every other close is code 0.
+/// Application close code of a client leaving a server whose proof it
+/// rejected: another key than the one it pins, a signature that does not
+/// verify, or no readable proof. The server tells its operator from the code
+/// alone: the reason text of a close comes from a peer it has not
+/// authenticated, and never reaches its log. Every other close is code 0.
 pub const CLOSE_SERVER_KEY_NOT_PROVEN: u32 = 1;
 
 /// Message types for the reliable control channel (length-prefixed frames on

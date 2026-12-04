@@ -663,14 +663,14 @@ On the handshake stream (`src/tunnel/signaling.rs`):
    with its first bytes, so the client has to write something.)
 2. The server answers with its `ServerProof`: its public key and its proof.
 3. The client checks that the key is the one its `server_fingerprint` names and
-   that the proof verifies. If not, or if the proof arrived whole and cannot
-   be read, it closes the connection and ends with a
+   that the proof verifies. If not, or if what arrived cannot be a proof
+   (unreadable, or longer than one may be), it closes the connection and ends with a
    permanent `AuthenticationFailed("server key not proven…")` — it has sent
    neither its key, its proof, nor anything else, so a server that is not the
    pinned one learns only what iroh's own handshake showed it (the client's
    ephemeral endpoint id).
    The close carries the application code `CLOSE_SERVER_KEY_NOT_PROVEN`, by
-   which a server logs that a client pins another key; a close's reason text
+   which a server logs that a client rejected its proof; a close's reason text
    comes from a peer that has not authenticated and is never logged.
 4. The client sends its `VpnHandshake` with its public key and its proof. The
    server (`verify_client_auth`, `src/tunnel/server.rs`) checks that the public
