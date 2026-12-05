@@ -1377,8 +1377,7 @@ mod windows_routes {
             .filter(|row| row.DestinationPrefix.PrefixLength == 0)
             .filter_map(|row| {
                 let interface = interface_row(row)?;
-                interface
-                    .Connected
+                (interface.Connected != 0)
                     .then_some((row.Metric.saturating_add(interface.Metric), row))
             })
             .min_by_key(|(metric, _)| *metric)
