@@ -24,9 +24,13 @@
 //! Windows pipe's default DACL grants Everyone read (the querier opens it
 //! read-only). This is safe because the protocol is request-free and read-only
 //! — a connection can only receive a status snapshot; nothing mutating goes
-//! over it. Mutation (`client stop`) is out-of-band via SIGTERM to the PID in
-//! the lock file, which remains root-only. The accepted trade-off is that any
-//! local user can read VPN status metadata.
+//! over it. Mutation (`client stop`) is out-of-band and privileged: SIGTERM to
+//! the PID in the lock file on Unix (root-only), and on Windows a separate stop
+//! pipe ([`stop_pipe`]) that only SYSTEM and Administrators can open.
+//! The accepted trade-off is that any local user can read VPN status metadata.
+
+#[cfg(windows)]
+pub mod stop_pipe;
 
 use crate::error::{VpnError, VpnResult};
 use crate::runtime::{LockRole, runtime_base_name, validate_instance_name};

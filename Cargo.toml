@@ -84,11 +84,15 @@ known-folders = "1"
 # (CreateIpForwardEntry2 / DeleteIpForwardEntry2) instead of shelling out to
 # netsh — typed error codes instead of parsing localized netsh output, and no
 # per-route process spawn. Same version `dirs` and `wintun-bindings` already pull in.
+# `client stop` uses the client's stop pipe, created with an
+# Administrators-only DACL (src/control/stop_pipe.rs).
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
 ] }
 
 # Desktop-only: on-link subnet enumeration for the connect-time split-tunnel

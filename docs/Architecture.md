@@ -622,8 +622,21 @@ Because of that, the endpoint is deliberately **world-connectable** so
 - Windows: the pipe is created outbound-only (`PIPE_ACCESS_OUTBOUND`) and the
   querier opens it read-only, which the default pipe DACL grants to Everyone.
 
-Mutation is out-of-band: `client stop` reads the PID from the lock file and
-sends SIGTERM, which still requires root (signaling a root-owned process). The
+Mutation is out-of-band and privileged. On Unix, `client stop` reads the PID
+from the lock file and sends SIGTERM, which requires root (signaling a
+root-owned process). Windows has no SIGTERM, and a client's lock file cannot be
+read while the client holds it, so there each client serves a second pipe,
+`\\.\pipe\ezvpn-client-<instance>-stop`, whose protected DACL grants access to
+SYSTEM and Administrators only. `client stop` connects (which needs an elevated
+prompt), writes a stop byte, and waits for the client to close the connection,
+which it does once it has shut down; it needs no status query. The client
+creates the pipe's first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE`, which
+fails if any other process holds the name, and only callers the DACL admits can
+add instances. An unprivileged process that takes the name first can keep a
+client from serving the pipe (it then stops on Ctrl-C only) and answer
+`client stop` in its place, as it can the status query, but it can never stop
+the client. A request goes to the process serving the pipe at
+that moment, and the name is case-insensitive like the status pipe's. The
 accepted trade-off is that any local user can read VPN status metadata
 (endpoint IDs, assigned IPs, connection state) — comparable to what `ifconfig`
 and the routing table already reveal locally.
