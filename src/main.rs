@@ -911,11 +911,11 @@ async fn status_gone_within(instance: &str, within: std::time::Duration) -> bool
     let step = std::time::Duration::from_millis(100);
     let deadline = tokio::time::Instant::now() + within;
     loop {
-        if matches!(
-            control::query_status(LockRole::Client, instance).await,
-            Ok(None)
-        ) {
-            return true;
+        let query = control::query_status(LockRole::Client, instance);
+        match tokio::time::timeout_at(deadline, query).await {
+            Ok(Ok(None)) => return true,
+            Err(_) => return false,
+            Ok(_) => {}
         }
         if tokio::time::Instant::now() + step > deadline {
             return false;
