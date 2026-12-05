@@ -273,7 +273,8 @@ enum ClientAction {
         #[command(flatten)]
         congestion: CongestionArgs,
     },
-    /// Stop a running VPN client on Unix (sends SIGTERM for a graceful shutdown).
+    /// Stop a running VPN client gracefully (needs root, or an elevated prompt
+    /// on Windows).
     Stop {
         /// Instance name of the client to stop (see `client start --instance`).
         #[arg(long, default_value = "default")]
@@ -826,8 +827,8 @@ async fn shutdown_signal() {
 }
 
 /// One-shot result document for `client stop --json`. `pid` is omitted when
-/// the instance was not running.
-#[cfg(unix)]
+/// the instance was not running, and on Windows, where the client's lock file
+/// cannot be read while the client holds it.
 #[derive(serde::Serialize)]
 struct StopReport<'a> {
     instance: &'a str,
@@ -838,11 +839,14 @@ struct StopReport<'a> {
     result: &'static str,
 }
 
-/// Stop a running VPN client by signaling its process with SIGTERM. The client
-/// catches the signal and shuts down gracefully (releasing its lock, removing
-/// the status socket, and tearing down the TUN device). With `json`, prints a
-/// single [`StopReport`] instead of the human progress lines.
-#[cfg(unix)]
+/// How long `client stop` waits for the client to exit.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Stop a running VPN client: SIGTERM to its PID on Unix, a request on its
+/// stop pipe on Windows. Either way the client shuts down gracefully
+/// (releasing its lock, removing the status endpoint, and tearing down the TUN
+/// device and its routes). With `json`, prints a single [`StopReport`] instead
+/// of the human progress lines.
 async fn stop_client(instance: &str, json: bool) -> Result<()> {
     runtime::validate_instance_name(instance)?;
 
@@ -856,56 +860,194 @@ async fn stop_client(instance: &str, json: bool) -> Result<()> {
         Ok(())
     };
 
-    // Confirm an instance is actually serving before signaling a PID.
-    if control::query_status(LockRole::Client, instance)
-        .await?
-        .is_none()
-    {
+    let Some((pid, pending)) = send_client_stop(instance).await? else {
         if json {
             return report(None, "not_running");
         }
         println!("ezvpn client (instance {instance}) is not running.");
         return Ok(());
+    };
+    if !json {
+        match pid {
+            Some(pid) => println!("Sent stop signal to client (instance {instance}, pid {pid})."),
+            None => println!("Sent stop request to client (instance {instance})."),
+        }
     }
 
+    if pending.exited(instance).await? {
+        if json {
+            return report(pid, "stopped");
+        }
+        println!("Client stopped.");
+        return Ok(());
+    }
+    if json {
+        return report(pid, "signal_sent");
+    }
+    println!(
+        "Stop signal sent; client did not exit within {}s (still shutting down?).",
+        STOP_WAIT.as_secs()
+    );
+    Ok(())
+}
+
+/// A stop sent by [`send_client_stop`] (Unix): the client's status socket
+/// tells when it is gone.
+#[cfg(unix)]
+struct PendingStop;
+
+#[cfg(unix)]
+impl PendingStop {
+    /// Wait up to [`STOP_WAIT`] for the client to exit.
+    async fn exited(self, instance: &str) -> Result<bool> {
+        Ok(status_gone_within(instance, STOP_WAIT).await)
+    }
+}
+
+/// Whether client `instance`'s status endpoint goes away within `within`,
+/// polled every 100 ms. A query that fails (such as one timing out on a client
+/// still running) counts as not gone yet.
+async fn status_gone_within(instance: &str, within: std::time::Duration) -> bool {
+    let step = std::time::Duration::from_millis(100);
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        let query = control::query_status(LockRole::Client, instance);
+        match tokio::time::timeout_at(deadline, query).await {
+            Ok(Ok(None)) => return true,
+            Err(_) => return false,
+            Ok(_) => {}
+        }
+        if tokio::time::Instant::now() + step > deadline {
+            return false;
+        }
+        tokio::time::sleep(step).await;
+    }
+}
+
+/// Ask client `instance` to stop by sending SIGTERM to the PID in its lock
+/// file. Root-only: the client runs as root. `None` when it is not running.
+#[cfg(unix)]
+async fn send_client_stop(instance: &str) -> Result<Option<(Option<u32>, PendingStop)>> {
+    // Confirm an instance is actually serving before signaling a PID.
+    if control::query_status(LockRole::Client, instance)
+        .await?
+        .is_none()
+    {
+        return Ok(None);
+    }
     let pid = runtime::read_instance_pid(LockRole::Client, instance)?
         .context("could not determine client PID from lock file")?;
 
     // SAFETY: a plain SIGTERM to a PID we just confirmed is a live instance.
     let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
     if rc != 0 {
-        return Err(std::io::Error::last_os_error())
-            .with_context(|| format!("failed to signal client pid {pid}"));
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            // It exited after answering the status query.
+            return Ok(None);
+        }
+        return Err(err).with_context(|| format!("failed to signal client pid {pid}"));
     }
-    if !json {
-        println!("Sent stop signal to client (instance {instance}, pid {pid}).");
-    }
+    Ok(Some((Some(pid), PendingStop)))
+}
 
-    // Best-effort: wait briefly for the process to exit.
-    for _ in 0..50 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        if control::query_status(LockRole::Client, instance)
-            .await?
-            .is_none()
-        {
-            if json {
-                return report(Some(pid), "stopped");
+/// A stop sent by [`send_client_stop`] (Windows): the client closes the stop
+/// pipe connection once it has shut down.
+#[cfg(windows)]
+struct PendingStop(control::stop_pipe::PendingStop);
+
+#[cfg(windows)]
+impl PendingStop {
+    /// Wait up to [`STOP_WAIT`] for the client to exit: for it to close the
+    /// stop pipe connection, and then for its status endpoint to go away,
+    /// since whatever served the pipe can close the connection.
+    async fn exited(self, instance: &str) -> Result<bool> {
+        let start = tokio::time::Instant::now();
+        Ok(self.0.closed(STOP_WAIT).await
+            && status_gone_within(instance, STOP_WAIT.saturating_sub(start.elapsed())).await)
+    }
+}
+
+/// Ask client `instance` to stop through its stop pipe. Needs an elevated
+/// prompt: only SYSTEM and Administrators may open the pipe. `None` when it
+/// is not running.
+#[cfg(windows)]
+async fn send_client_stop(instance: &str) -> Result<Option<(Option<u32>, PendingStop)>> {
+    match control::stop_pipe::request_stop(instance).await {
+        Ok(Some(pending)) => Ok(Some((None, PendingStop(pending)))),
+        Ok(None) => {
+            // No stop pipe: either no client, or one that could not create it
+            // (its log says why).
+            if control::query_status(LockRole::Client, instance)
+                .await?
+                .is_some()
+            {
+                anyhow::bail!(
+                    "ezvpn client (instance {instance}) is running but serves no stop pipe \
+                     (see its log); stop it with Ctrl-C or its service manager"
+                );
             }
-            println!("Client stopped.");
-            return Ok(());
+            Ok(None)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(e).context(
+            "client stop needs an elevated prompt (Run as administrator), \
+             as the client itself does",
+        ),
+        Err(e) => Err(e).context("failed to send the stop request"),
+    }
+}
+
+/// What the client listens on for `ezvpn client stop`, beside
+/// [`shutdown_signal`]: on Windows its stop pipe (none when creating it
+/// failed), elsewhere nothing, since the command's SIGTERM reaches
+/// [`shutdown_signal`].
+#[cfg(windows)]
+type ClientStopListener = Option<control::stop_pipe::StopListener>;
+#[cfg(not(windows))]
+struct ClientStopListener;
+
+#[cfg(windows)]
+fn listen_for_client_stop(instance: &str) -> ClientStopListener {
+    match control::stop_pipe::StopListener::listen(instance) {
+        Ok(listener) => Some(listener),
+        Err(e) => {
+            log::warn!("`ezvpn client stop` cannot reach this client ({e}); stop it with Ctrl-C");
+            None
         }
     }
-    if json {
-        return report(Some(pid), "signal_sent");
-    }
-    println!("Stop signal sent; client did not exit within 5s (still shutting down?).");
-    Ok(())
 }
 
-#[cfg(not(unix))]
-async fn stop_client(_instance: &str, _json: bool) -> Result<()> {
-    anyhow::bail!("client stop is only supported on Unix");
+#[cfg(not(windows))]
+fn listen_for_client_stop(_instance: &str) -> ClientStopListener {
+    ClientStopListener
 }
+
+/// Resolve when `ezvpn client stop` asks this client to stop through
+/// `listener`; never, where it has nothing to listen on.
+#[cfg(windows)]
+async fn client_stop_requested(listener: &ClientStopListener) {
+    match listener {
+        Some(listener) => listener.requested().await,
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(not(windows))]
+async fn client_stop_requested(_listener: &ClientStopListener) {
+    std::future::pending().await
+}
+
+/// Close `listener` once the client has shut down, before it releases its
+/// instance lock: a client started next can then create its own.
+#[cfg(windows)]
+async fn close_client_stop(listener: ClientStopListener) {
+    if let Some(listener) = listener {
+        listener.close().await;
+    }
+}
+
+#[cfg(not(windows))]
+async fn close_client_stop(_listener: ClientStopListener) {}
 
 /// Query and print the status of a running server/client via its control socket.
 async fn show_status(role: LockRole, json: bool, instance: &str) -> Result<()> {
@@ -1209,6 +1351,9 @@ async fn run_vpn_client(
     // running in the foreground).
     client.status_handle().set_log_file(daemon_log);
 
+    // Listen for `ezvpn client stop` (on Windows), until the shutdown below.
+    let stop_listener = listen_for_client_stop(instance);
+
     // Spawn the status control-socket listener. It outlives individual
     // connections (e.g. across reconnects); the guard stops it when we return.
     let status_handle = client.status_handle();
@@ -1225,8 +1370,9 @@ async fn run_vpn_client(
     let _status_listener = _status_listener.ok();
 
     // Connect with or without auto-reconnect. Race against a shutdown signal so
-    // SIGTERM (e.g. `ezvpn client stop`) or Ctrl-C returns cleanly, letting
-    // the guards/Drop tear down the lock, status socket, and TUN device.
+    // SIGTERM (`ezvpn client stop` on Unix), Ctrl-C, or a request on the stop
+    // pipe (`ezvpn client stop` on Windows) returns cleanly, letting the
+    // guards/Drop tear down the lock, status socket, and TUN device.
     let run = async {
         if resolved.auto_reconnect {
             client
@@ -1252,6 +1398,10 @@ async fn run_vpn_client(
             log::info!("Received shutdown signal, stopping VPN client");
             Ok(())
         }
+        _ = client_stop_requested(&stop_listener) => {
+            log::info!("Received stop request (ezvpn client stop), stopping VPN client");
+            Ok(())
+        }
     };
 
     // Close the endpoint so the server gets a CONNECTION_CLOSE now and frees
@@ -1260,6 +1410,9 @@ async fn run_vpn_client(
     // only caps the wait for the server's acknowledgement (e.g. when the
     // network is already gone).
     close_endpoint_bounded(&endpoint, &closes).await;
+    // This tells a waiting `client stop` that the client is gone, and comes
+    // before the instance lock is released (with `client`, on return).
+    close_client_stop(stop_listener).await;
     result
 }
 
