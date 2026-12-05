@@ -1,11 +1,14 @@
 # ezvpn
 
-**Cross-platform IP-over-QUIC VPN with NAT traversal via iroh.**
+**Cross-platform, post-quantum IP-over-QUIC VPN with NAT traversal via iroh.**
 
 `ezvpn` creates a TUN interface and routes IP packets through encrypted iroh
 QUIC connections. Clients dial the server by its stable iroh `EndpointId`, so
 they do not need the server's current IP address and the server does not need
 open inbound ports. Relay fallback is used when a direct path is unavailable.
+Connections are post-quantum resistant: an ML-KEM-1024 key exchange protects
+the traffic end to end, direct or relayed, and both ends authenticate with
+ML-DSA-87 keys ([what post-quantum covers](https://flexaccess.dev/post-quantum)).
 
 Watch a server and a client being set up side by side, from install to the
 first ping through the tunnel: [flexaccess.dev/ezvpn/#demo](https://flexaccess.dev/ezvpn/#demo).
@@ -96,8 +99,8 @@ two ways to use it:
 ## Features
 
 - Full subnet routing, not just single-port forwarding
-- End-to-end encryption via QUIC/TLS 1.3 through iroh, with a post-quantum
-  key exchange (ML-KEM-1024)
+- Post-quantum end-to-end encryption via QUIC/TLS 1.3 through iroh: an
+  ML-KEM-1024 key exchange and AES-256-GCM, direct or relayed
 - NAT traversal with relay fallback, and optional custom relays with in-place
   server failover
 - Mutual public-key authentication with post-quantum signatures (ML-DSA-87)
