@@ -101,7 +101,7 @@ def srv_start(v):
     srv_stop()
     ssh(SRV, f"sudo rm -f {D}/server.log; sudo systemd-run -q --unit ezvpn-bench-srv --working-directory={D} "
         f"-p StandardOutput=append:{D}/server.log -p StandardError=append:{D}/server.log "
-        f"--setenv=RUST_LOG=warn,ezvpn=info {D}/ezvpn-{v} server start -c vpn_server.toml")
+        f"--setenv=RUST_LOG=warn,ezvpn=info {D}/ezvpn-{v} server start -c vpn_server-{v}.toml")
     time.sleep(2)
 
 
