@@ -11,9 +11,10 @@
 //! `FILE_FLAG_FIRST_PIPE_INSTANCE`, which fails when any other process holds
 //! the name already, and only callers the DACL lets in can add instances. An
 //! unprivileged process that takes the name first can keep a client from
-//! serving the pipe (it then stops on Ctrl-C only) and answer `client stop` in
-//! its place, as it can the status query, but it can never stop the client.
-//! Like the status pipe, the name is case-insensitive.
+//! serving the pipe (it then stops on Ctrl-C only), but it can never stop the
+//! client, and closing the connection does not make `client stop` report a
+//! stop: that also waits for the client's status endpoint to go away. Like
+//! the status pipe, the name is case-insensitive.
 
 use crate::runtime::{LockRole, runtime_base_name, validate_instance_name};
 use std::ffi::c_void;
@@ -123,6 +124,15 @@ impl StopListener {
     pub async fn requested(&self) {
         self.requested.notified().await;
     }
+
+    /// Close the pipe, and the waiting callers' connections, and wait until
+    /// they are closed: a client that has shut down calls this before it
+    /// releases its instance lock, so that a client started next can create
+    /// the pipe.
+    pub async fn close(mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
+    }
 }
 
 impl Drop for StopListener {
@@ -174,9 +184,11 @@ pub struct PendingStop {
 }
 
 impl PendingStop {
-    /// Wait up to `within` for the client to exit (it closes the connection);
-    /// `false` when it is still running then.
-    pub async fn exited(mut self, within: Duration) -> bool {
+    /// Wait up to `within` for the pipe's server to close the connection,
+    /// which the client does once it has shut down; `false` when it is still
+    /// open then. Whoever serves the pipe can close it, so the caller confirms
+    /// the exit another way.
+    pub async fn closed(mut self, within: Duration) -> bool {
         let mut buf = [0u8; 16];
         tokio::time::timeout(within, async {
             // The client never writes: a read ends at its close.
@@ -264,15 +276,15 @@ mod tests {
             .await
             .expect("the second stop request reached the client");
 
-        let exit = tokio::spawn(pending.exited(Duration::from_secs(5)));
+        let exit = tokio::spawn(pending.closed(Duration::from_secs(5)));
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(
             !exit.is_finished(),
             "reported an exit while the client runs"
         );
-        drop(listener);
+        listener.close().await;
         assert!(exit.await.unwrap(), "the client's exit was not seen");
-        assert!(second.exited(Duration::from_secs(5)).await);
+        assert!(second.closed(Duration::from_millis(100)).await);
         assert!(request_stop(&instance).await.unwrap().is_none());
     }
 }

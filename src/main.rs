@@ -900,17 +900,27 @@ struct PendingStop;
 impl PendingStop {
     /// Wait up to [`STOP_WAIT`] for the client to exit.
     async fn exited(self, instance: &str) -> Result<bool> {
-        let step = std::time::Duration::from_millis(100);
-        for _ in 0..STOP_WAIT.as_millis() / step.as_millis() {
-            tokio::time::sleep(step).await;
-            if control::query_status(LockRole::Client, instance)
-                .await?
-                .is_none()
-            {
-                return Ok(true);
-            }
+        Ok(status_gone_within(instance, STOP_WAIT).await)
+    }
+}
+
+/// Whether client `instance`'s status endpoint goes away within `within`,
+/// polled every 100 ms. A query that fails (such as one timing out on a client
+/// still running) counts as not gone yet.
+async fn status_gone_within(instance: &str, within: std::time::Duration) -> bool {
+    let step = std::time::Duration::from_millis(100);
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        if matches!(
+            control::query_status(LockRole::Client, instance).await,
+            Ok(None)
+        ) {
+            return true;
         }
-        Ok(false)
+        if tokio::time::Instant::now() + step > deadline {
+            return false;
+        }
+        tokio::time::sleep(step).await;
     }
 }
 
@@ -948,9 +958,13 @@ struct PendingStop(control::stop_pipe::PendingStop);
 
 #[cfg(windows)]
 impl PendingStop {
-    /// Wait up to [`STOP_WAIT`] for the client to exit.
-    async fn exited(self, _instance: &str) -> Result<bool> {
-        Ok(self.0.exited(STOP_WAIT).await)
+    /// Wait up to [`STOP_WAIT`] for the client to exit: for it to close the
+    /// stop pipe connection, and then for its status endpoint to go away,
+    /// since whatever served the pipe can close the connection.
+    async fn exited(self, instance: &str) -> Result<bool> {
+        let start = tokio::time::Instant::now();
+        Ok(self.0.closed(STOP_WAIT).await
+            && status_gone_within(instance, STOP_WAIT.saturating_sub(start.elapsed())).await)
     }
 }
 
@@ -1022,6 +1036,18 @@ async fn client_stop_requested(listener: &ClientStopListener) {
 async fn client_stop_requested(_listener: &ClientStopListener) {
     std::future::pending().await
 }
+
+/// Close `listener` once the client has shut down, before it releases its
+/// instance lock: a client started next can then create its own.
+#[cfg(windows)]
+async fn close_client_stop(listener: ClientStopListener) {
+    if let Some(listener) = listener {
+        listener.close().await;
+    }
+}
+
+#[cfg(not(windows))]
+async fn close_client_stop(_listener: ClientStopListener) {}
 
 /// Query and print the status of a running server/client via its control socket.
 async fn show_status(role: LockRole, json: bool, instance: &str) -> Result<()> {
@@ -1325,9 +1351,7 @@ async fn run_vpn_client(
     // running in the foreground).
     client.status_handle().set_log_file(daemon_log);
 
-    // Listen for `ezvpn client stop` (on Windows). The listener drops when
-    // this function returns, after the shutdown below, which is what tells a
-    // waiting `client stop` that the client is gone.
+    // Listen for `ezvpn client stop` (on Windows), until the shutdown below.
     let stop_listener = listen_for_client_stop(instance);
 
     // Spawn the status control-socket listener. It outlives individual
@@ -1386,6 +1410,9 @@ async fn run_vpn_client(
     // only caps the wait for the server's acknowledgement (e.g. when the
     // network is already gone).
     close_endpoint_bounded(&endpoint, &closes).await;
+    // This tells a waiting `client stop` that the client is gone, and comes
+    // before the instance lock is released (with `client`, on return).
+    close_client_stop(stop_listener).await;
     result
 }
 

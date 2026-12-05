@@ -629,13 +629,15 @@ read while the client holds it, so there each client serves a second pipe,
 `\\.\pipe\ezvpn-client-<instance>-stop`, whose protected DACL grants access to
 SYSTEM and Administrators only. `client stop` connects (which needs an elevated
 prompt), writes a stop byte, and waits for the client to close the connection,
-which it does once it has shut down; it needs no status query. The client
+which it does once it has shut down and before it releases its instance lock,
+then for its status endpoint to go away; no status query precedes the request.
+The client
 creates the pipe's first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE`, which
 fails if any other process holds the name, and only callers the DACL admits can
 add instances. An unprivileged process that takes the name first can keep a
-client from serving the pipe (it then stops on Ctrl-C only) and answer
-`client stop` in its place, as it can the status query, but it can never stop
-the client. A request goes to the process serving the pipe at
+client from serving the pipe (it then stops on Ctrl-C only), but it can never
+stop the client, and closing the connection alone does not make `client stop`
+report a stop. A request goes to the process serving the pipe at
 that moment, and the name is case-insensitive like the status pipe's. The
 accepted trade-off is that any local user can read VPN status metadata
 (endpoint IDs, assigned IPs, connection state) — comparable to what `ifconfig`
