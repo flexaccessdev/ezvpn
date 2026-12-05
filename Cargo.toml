@@ -83,8 +83,8 @@ known-folders = "1"
 # Route add/remove on the TUN interface goes through the IP Helper API
 # (CreateIpForwardEntry2 / DeleteIpForwardEntry2) instead of shelling out to
 # netsh — typed error codes instead of parsing localized netsh output, and no
-# per-route process spawn. Same version the `tun` crate already pulls in.
-windows-sys = { version = "0.61", features = [
+# per-route process spawn. Same version `dirs` and `wintun-bindings` already pull in.
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
