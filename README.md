@@ -259,6 +259,12 @@ core, the C interface, and build steps, and
 
 ## Related Projects
 
+- [flextunnel](https://github.com/flexaccessdev/flextunnel) — the app layer
+  that runs beside ezvpn, the network layer: SOCKS5/HTTP proxies and port
+  forwards to chosen TCP services, over the same transport and with the same
+  keys. It needs no root and isn't a VPN, so it runs next to ezvpn or another
+  VPN, on a phone as well. See
+  [flexaccess.dev/flextunnel](https://flexaccess.dev/flextunnel/).
 - [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys) — the
   shared FlexAccess authentication key format and its `generate-auth-key` /
   `show-auth-key` CLI, where the server's and the CLI clients' `ezvpn` keys
