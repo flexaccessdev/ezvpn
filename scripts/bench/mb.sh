@@ -2,11 +2,11 @@
 # mb.sh ROW DIR FLOWS [SECS]: one benchmark run on the macOS client, printed as one JSON line.
 # ROW is none (no tunnel), ts (Tailscale), or the suffix of an ezvpn-<ROW> binary here.
 # SERVER_IP, SERVER_TS_IP and ROUTER_PUBLIC_IP come from the caller (full.py, from the rig).
+# client-<ROW>.args here holds that version's identity flags, one word per line (see README.md).
 set -u
 export PATH=/opt/homebrew/bin:$PATH
 V=$1; DIR=$2; P=$3; SECS=${4:-6}
 B=$HOME/codes/staging-area/ezvpn-bench
-ID=$(cat "$B/server_id")
 R=""; [ "$DIR" = down ] && R="-R"
 
 run_iperf() {  # host -> "Mbit/s retransmits"
@@ -40,6 +40,7 @@ case "$V" in
 esac
 
 BIN=$B/ezvpn-$V
+IDENT=$(tr '\n' ' ' < "$B/client-$V.args")
 conn() { sudo "$BIN" client status --instance bench 2>/dev/null | sed -n 's/^Connection: *//p'; }
 stop_client() {
   local i
@@ -51,7 +52,7 @@ stop_client() {
 pgrep -x "ezvpn-$V" >/dev/null && stop_client
 sudo rm -f "$B/client.log"
 # IPv6 and the router's public address are kept off the direct path, so every run is IPv4 to the server's own address.
-sudo sh -c "RUST_LOG=warn,ezvpn=info nohup '$BIN' client start -n $ID --auth-key-file '$B/client.key' --instance bench \
+sudo sh -c "cd '$B' && RUST_LOG=warn,ezvpn=info nohup '$BIN' client start $IDENT --instance bench \
   --exclude-direct-path 100.64.0.0/10 --exclude-direct-path ::/0 --exclude-direct-path $ROUTER_PUBLIC_IP/32 \
   > '$B/client.log' 2>&1 &"
 trap stop_client EXIT

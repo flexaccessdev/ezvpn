@@ -2,6 +2,7 @@
 # cli.sh ROW DIR FLOWS [SECS]: one benchmark run on the Linux client, printed as one JSON line.
 # ROW is none (no tunnel), ts (Tailscale), or the suffix of an ezvpn-<ROW> binary here.
 # SERVER_IP and SERVER_TS_IP come from the caller (full.py, from the rig).
+# client-<ROW>.args here holds that version's identity flags, one word per line (see README.md).
 # An ezvpn client is left running, so that the caller can read the server's counters before it stops both.
 set -u
 ROW=$1; DIR=$2; P=$3; SECS=${4:-6}
@@ -28,11 +29,12 @@ case $ROW in
 esac
 
 BIN=$D/ezvpn-$ROW
+mapfile -t IDENT < "client-$ROW.args"
 sudo systemctl stop ezvpn-bench-cli 2>/dev/null; sudo systemctl reset-failed ezvpn-bench-cli 2>/dev/null
 sudo rm -f client.log
 sudo systemd-run -q --unit ezvpn-bench-cli --working-directory="$D" \
   -p StandardOutput=append:"$D/client.log" -p StandardError=append:"$D/client.log" --setenv=RUST_LOG=warn,ezvpn=info \
-  "$BIN" client start -n "$(cat server_id)" --auth-key-file client.key \
+  "$BIN" client start "${IDENT[@]}" \
   --exclude-direct-path 100.64.0.0/10 --exclude-direct-path fd7a:115c:a1e0::/48
 ok=0
 for i in $(seq 100); do ping -c1 -W1 10.77.0.1 >/dev/null 2>&1 && { ok=1; break; }; sleep 0.2; done

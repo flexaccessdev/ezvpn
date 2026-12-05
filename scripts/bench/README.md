@@ -26,13 +26,16 @@ Windows); the labels are what the scripts take. Then:
 
 | Where | Directory | Files |
 |---|---|---|
-| server | `LINUX_DIR` | the binaries, the server key, `authorized_keys`, `vpn_server.toml` (network `10.77.0.0/24`) |
-| Linux client | `LINUX_DIR` | the binaries, `client.key`, `server_id`, `cli.sh` |
-| Mac | `~/codes/staging-area/ezvpn-bench` | the binaries, `client.key`, `server_id`, `mb.sh` |
+| server | `LINUX_DIR` | the binaries, a `vpn_server-<label>.toml` for each (network `10.77.0.0/24`) and the key files it names |
+| Linux client | `LINUX_DIR` | the binaries, a `client-<label>.args` for each and the key file it names, `cli.sh` |
+| Mac | `~/codes/staging-area/ezvpn-bench` | the binaries, a `client-<label>.args` for each and the key file it names, `mb.sh` |
 | host Mac (optional) | `~/codes/staging-area/ezvpn-bench` | the same as the Mac's |
-| Windows | `C:\ci-workspaces\ezvpn-bench\run` | the binaries, `client.key`, `server_id`, `wb.ps1`, `iperf3.exe`, `wintun.dll` |
+| Windows | `C:\ci-workspaces\ezvpn-bench\run` | the binaries, a `client-<label>.args` for each and the key file it names, `wb.ps1`, `iperf3.exe`, `wintun.dll` |
 
-`server_id` is the server's id on one line. The server and the Linux client also need `iperf3`, `jq` and
+Each version has its own server config and client flags, since two versions need not share a key format.
+`client-<label>.args` holds the flags that name the server and the client's key, one word per line, with the key
+file's path relative to the directory: `-n`, the server's id, `--auth-key-file`, the key file, and from v0.0.79
+`--server-fingerprint` and the fingerprint. The server and the Linux client also need `iperf3`, `jq` and
 `nstat`, the Mac a `macsandbox` tmux session, and Tailscale must be up for its rows. The host Mac needs `iperf3`
 and `sudo` without a password prompt for the run (a temporary `NOPASSWD` rule, removed after); it is driven
 straight over ssh, not through tmux, and has no Tailscale row.

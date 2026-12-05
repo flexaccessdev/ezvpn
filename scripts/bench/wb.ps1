@@ -1,10 +1,10 @@
 # wb.ps1 ROW DIR FLOWS [SECS]: one benchmark run on the Windows client, printed as one JSON line.
 # ROW is none (no tunnel) or the suffix of an ezvpn-<ROW>.exe here.
+# client-<ROW>.args here holds that version's identity flags, one word per line (see README.md).
 param([string]$V, [string]$Dir, [int]$Flows = 1, [int]$Secs = 6, [string]$Nt, [string]$Router)
 $ErrorActionPreference = 'Stop'
 $B = 'C:\ci-workspaces\ezvpn-bench\run'
 Set-Location $B
-$Id = (Get-Content "$B\server_id" -Raw).Trim()
 
 function Run-Iperf([string]$TargetHost) {
   for ($a = 0; $a -lt 3; $a++) {
@@ -28,6 +28,7 @@ if ($V -eq 'none') {
 }
 
 $exe = "$B\ezvpn-$V.exe"
+$ident = @(Get-Content "$B\client-$V.args" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 function Conn { ((& $exe client status 2>&1 | Out-String) -split "`n" | Where-Object { $_ -match '^Connection:' }) -replace '^Connection:\s*', '' | ForEach-Object { $_.Trim() } }
 Get-Process "ezvpn-*" -ErrorAction SilentlyContinue | Stop-Process -Force
 Remove-Item "$B\client.out", "$B\client.err" -ErrorAction SilentlyContinue
@@ -35,9 +36,8 @@ $env:RUST_LOG = 'warn,ezvpn=info'
 # IPv6 and the router's public address are kept off the direct path, so every run is IPv4 to the server's own address.
 $p = Start-Process -FilePath $exe -WorkingDirectory $B -WindowStyle Hidden -PassThru `
   -RedirectStandardOutput "$B\client.out" -RedirectStandardError "$B\client.err" `
-  -ArgumentList @('client', 'start', '-n', $Id, '--auth-key-file', "$B\client.key",
-    '--exclude-direct-path', '100.64.0.0/10',
-    '--exclude-direct-path', '::/0', '--exclude-direct-path', "$Router/32")
+  -ArgumentList (@('client', 'start') + $ident + @('--exclude-direct-path', '100.64.0.0/10',
+    '--exclude-direct-path', '::/0', '--exclude-direct-path', "$Router/32"))
 try {
   $ok = $false
   for ($i = 0; $i -lt 40; $i++) {
