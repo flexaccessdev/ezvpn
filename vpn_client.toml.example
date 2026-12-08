@@ -54,10 +54,10 @@ role = "vpnclient"
 server_fingerprint = "SHA384:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 # The client's own keypair, which it generates itself. Give the server
-# operator the key's authorized-keys entry (`mldsa87-sha384:...`); they put it
-# on the server's authorized_keys_file.
+# operator the key's public key ID (`mldsa87-sha384:...`); they add it to the
+# server's authorized_clients_file.
 #   flexaccess-keys generate-auth-key -o client.key
-#   flexaccess-keys show-auth-key --private-key-file client.key   # its entry
+#   flexaccess-keys show-auth-key --private-key-file client.key   # its public key ID
 #
 # A config file can only point at the key file; there is no inline-secret key
 # here (the CLI's --auth-key <SECRET> is the only inline route).

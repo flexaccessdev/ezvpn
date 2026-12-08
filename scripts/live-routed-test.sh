@@ -21,7 +21,7 @@
 #   SERVER_HOST / CLIENT_HOST  ssh targets (default debian@10.22.40.61 / .62)
 #   SSH_KEY                    ssh identity (default ~/.ssh/id_rsa_andrewhomelab)
 #   SERVER_KEY                 server secret key on the server host
-#   AUTHORIZED_KEYS            authorized_keys on the server host
+#   AUTHORIZED_CLIENTS         authorized-clients file on the server host
 #   CLIENT_AUTH_KEY            client key file on the client host
 #   SERVER_NODE_ID             server EndpointId (default: derived from SERVER_KEY)
 #   DURATION                   seconds per iperf3 run (default 8)
@@ -36,7 +36,7 @@ SERVER_HOST=${SERVER_HOST:-debian@10.22.40.61}
 CLIENT_HOST=${CLIENT_HOST:-debian@10.22.40.62}
 SSH_KEY=${SSH_KEY:-$HOME/.ssh/id_rsa_andrewhomelab}
 SERVER_KEY=${SERVER_KEY:-codes/staging-area/ezvpn-bench/vpn-server.key}
-AUTHORIZED_KEYS=${AUTHORIZED_KEYS:-codes/staging-area/ezvpn-bench/authorized_keys}
+AUTHORIZED_CLIENTS=${AUTHORIZED_CLIENTS:-codes/staging-area/ezvpn-bench/authorized_clients}
 CLIENT_AUTH_KEY=${CLIENT_AUTH_KEY:-codes/staging-area/ezvpn-bench/client.key}
 DURATION=${DURATION:-8}
 
@@ -86,7 +86,7 @@ role = \"vpnserver\"
 [network]
 network = \"$VPN_NET\"
 [auth]
-authorized_keys_file = \"\$HOME/$AUTHORIZED_KEYS\"
+authorized_clients_file = \"\$HOME/$AUTHORIZED_CLIENTS\"
 [iroh]
 secret_file = \"\$HOME/$SERVER_KEY\"
 EOF

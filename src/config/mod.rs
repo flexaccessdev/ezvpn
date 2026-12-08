@@ -4,7 +4,7 @@
 // it (which needs `crate::runtime::config_dir`) is gated off iOS.
 pub mod file_config;
 
-use crate::auth::{AuthorizedKeys, ClientKey, Fingerprint, ServerKey};
+use crate::auth::{AuthorizedClients, ClientKey, Fingerprint, ServerKey};
 use ipnet::{Ipv4Net, Ipv6Net};
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
@@ -156,10 +156,11 @@ pub struct VpnServerConfig {
     /// fingerprint (see [`crate::auth`]).
     pub server_key: ServerKey,
 
-    /// Authorized client keys (`mldsa87-sha384:` entries), loaded from the
-    /// server's authorized-keys file at startup. A client's handshake
-    /// credential must have an entry in this set (see [`crate::auth`]).
-    pub authorized_keys: AuthorizedKeys,
+    /// Authorized clients (their `mldsa87-sha384:` public key IDs), loaded
+    /// from the server's authorized-clients file at startup. The key a client
+    /// proves in its handshake must have its public key ID in this set (see
+    /// [`crate::auth`]).
+    pub authorized_clients: AuthorizedClients,
 }
 
 impl VpnServerConfig {
@@ -193,9 +194,9 @@ pub struct VpnClientConfig {
     /// anything else (see [`crate::auth`]).
     pub server_fingerprint: Fingerprint,
 
-    /// Client authentication keypair. Its authorized-keys entry
-    /// (`mldsa87-sha384:...`) must be on the server's authorized-keys file; the
-    /// handshake presents the full public key (`mldsa87-pub:...`) plus a
+    /// Client authentication keypair. Its public key ID
+    /// (`mldsa87-sha384:...`) must be in the server's authorized-clients file;
+    /// the handshake presents the full public key (`mldsa87-pub:...`) plus a
     /// signature of the connection's TLS session, once the server's proof
     /// checked out (see [`crate::auth`]).
     pub client_key: ClientKey,
@@ -238,7 +239,7 @@ mod tests {
             ip6_strategy: Ip6Strategy::Sequential,
             max_clients: 254,
             server_key: crate::auth::test_support::server_key(1),
-            authorized_keys: AuthorizedKeys::default(),
+            authorized_clients: AuthorizedClients::default(),
         }
     }
 

@@ -12,7 +12,7 @@
 #
 # Config is grouped by purpose:
 #   [network] - VPN tunnel addressing (the VPN itself)
-#   [auth]    - the server's key and the authorized client keys
+#   [auth]    - the server's key and the authorized clients
 #   [iroh]    - iroh transport: identity, relays, address lookup
 #
 # There are deliberately no performance/tuning knobs (WireGuard/Tailscale
@@ -109,18 +109,19 @@ network = "10.0.0.0/24"
 auth_key_file = "./vpn-server-auth.key"
 
 # The clients this server accepts. Each client generates its own keypair and
-# gives you its authorized-keys entry (the `mldsa87-sha384:` line of the key
-# file); you list the accepted entries here, ssh authorized_keys style. The
-# secret never leaves the client.
+# gives you its public key ID (the `mldsa87-sha384:` line of the key file);
+# you list the accepted clients' public key IDs here, ssh authorized_keys
+# style. The secret never leaves the client.
 #   flexaccess-keys generate-auth-key -o client.key                  # on the client
-#   flexaccess-keys show-auth-key --private-key-file client.key      # its entry
+#   flexaccess-keys show-auth-key --private-key-file client.key      # its public key ID
 #
-# File format: one `mldsa87-sha384:...` entry per line, optional trailing
-# comment naming the key; `#` lines and blank lines are ignored. Example:
-#   # ./authorized_keys
+# File format: one client's `mldsa87-sha384:...` public key ID per line,
+# optional trailing comment naming the client; `#` lines and blank lines are
+# ignored. Example:
+#   # ./authorized_clients
 #   mldsa87-sha384:AAAA...  alice laptop
 #   mldsa87-sha384:BBBB...  build server
-authorized_keys_file = "./authorized_keys"
+authorized_clients_file = "./authorized_clients"
 
 # ============================================================================
 # Performance Notes (no config keys)
