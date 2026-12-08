@@ -2335,8 +2335,8 @@ fn admit_handshake(
     Some((incoming, pending))
 }
 
-/// Verify a client's public-key credential: the presented key must be on the
-/// `authorized_keys` set, and the signature must be its proof of this
+/// Verify a client's public-key credential: the presented key must have an
+/// entry in the `authorized_keys` set, and the signature must be its proof of this
 /// connection's TLS session. Failures are logged (with the reason) but the
 /// wire rejection stays generic.
 fn verify_client_auth(
@@ -2355,7 +2355,7 @@ fn verify_client_auth(
     if !authorized_keys.contains(&public) {
         log::warn!(
             "Client {remote_id} presented a key that is not on the authorized-keys file: {}",
-            public.fingerprint()
+            crate::auth::authorized_key_entry(&public)
         );
         return false;
     }

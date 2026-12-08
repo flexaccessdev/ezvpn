@@ -97,8 +97,8 @@ pub struct MobileConfig {
     /// the server must prove on every connection before the client sends
     /// anything else.
     pub server_fingerprint: Fingerprint,
-    /// Client authentication keypair; its public half must be on the server's
-    /// authorized-keys file.
+    /// Client authentication keypair; its authorized-keys entry must be on the
+    /// server's authorized-keys file.
     pub client_key: ClientKey,
     /// Relay configuration (custom relays double as dial hints).
     pub relay_config: RelayConfig,

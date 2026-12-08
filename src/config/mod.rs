@@ -156,9 +156,9 @@ pub struct VpnServerConfig {
     /// fingerprint (see [`crate::auth`]).
     pub server_key: ServerKey,
 
-    /// Authorized client public keys (`mldsa87-pub:`), loaded from the server's
-    /// authorized-keys file at startup. A client's handshake credential must be
-    /// on this set (see [`crate::auth`]).
+    /// Authorized client keys (`mldsa87-sha384:` entries), loaded from the
+    /// server's authorized-keys file at startup. A client's handshake
+    /// credential must have an entry in this set (see [`crate::auth`]).
     pub authorized_keys: AuthorizedKeys,
 }
 
@@ -193,10 +193,11 @@ pub struct VpnClientConfig {
     /// anything else (see [`crate::auth`]).
     pub server_fingerprint: Fingerprint,
 
-    /// Client authentication keypair. Its public half must be on the server's
-    /// authorized-keys file; the handshake presents it plus a signature of the
-    /// connection's TLS session, once the server's proof checked out (see
-    /// [`crate::auth`]).
+    /// Client authentication keypair. Its authorized-keys entry
+    /// (`mldsa87-sha384:...`) must be on the server's authorized-keys file; the
+    /// handshake presents the full public key (`mldsa87-pub:...`) plus a
+    /// signature of the connection's TLS session, once the server's proof
+    /// checked out (see [`crate::auth`]).
     pub client_key: ClientKey,
 
     /// IPv4 routes to send through the VPN (CIDRs), e.g., 0.0.0.0/0 for full tunnel.

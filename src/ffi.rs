@@ -26,13 +26,13 @@
 //!
 //! `routes`/`routes6` are the split-tunnel prefixes; they drive the
 //! overlapping-server-address bypass. `auth_key` (the client's
-//! `mldsa87-sec:...` secret key, whose public half must be on the server's
-//! authorized-keys file), `server_node_id` and `server_fingerprint` (the
-//! `SHA384:...` fingerprint of the server's authentication key, as the server
-//! logs it at startup; the server has to prove that key on every connection
-//! before the client sends it anything, its own key included) are required;
-//! `relay_urls`, `relay_auth_token`, `relay_quic_addr_discovery`, `routes`,
-//! and `routes6` are all optional.
+//! `mldsa87-sec:...` secret key, whose authorized-keys entry must be on the
+//! server's authorized-keys file), `server_node_id` and `server_fingerprint`
+//! (the `SHA384:...` fingerprint of the server's authentication key, as the
+//! server logs it at startup; the server has to prove that key on every
+//! connection before the client sends it anything, its own key included) are
+//! required; `relay_urls`, `relay_auth_token`, `relay_quic_addr_discovery`,
+//! `routes`, and `routes6` are all optional.
 //! `relay_auth_token` is the shared bearer token for the custom relays (sent as
 //! `Authorization: Bearer <token>`); it is only valid together with
 //! `relay_urls` and is rejected with the default relays.
@@ -308,10 +308,10 @@ pub extern "C" fn ezvpn_protocol_version() -> u16 {
 }
 
 /// Generate a fresh client authentication keypair. Writes
-/// `{"created":"<UTC>","public_key":"mldsa87-pub:...","secret_key":"mldsa87-sec:..."}`
+/// `{"authorized_key":"mldsa87-sha384:...","created":"<UTC>","secret_key":"mldsa87-sec:..."}`
 /// to `out_buf`. The app stores the secret key in the keychain and shows the
-/// public key (never a secret) for the user to put on the server's
-/// authorized-keys file.
+/// authorized-keys entry (never a secret) for the user to put on the server's
+/// authorized-keys file. The document fits in 512 bytes.
 ///
 /// Returns 1 on success, 0 if `out_buf` is too small or key generation failed
 /// (the system RNG was unavailable). On the too-small return `out_buf` holds a
@@ -338,11 +338,12 @@ pub unsafe extern "C" fn ezvpn_generate_client_key(out_buf: *mut c_char, out_len
     }
 }
 
-/// Derive the public key (`mldsa87-pub:...`) of a stored secret key, so the app
-/// can display it unmasked without persisting it separately. Writes the public
-/// key string to `out_buf` on success (returns 1), or an error message
-/// (returns 0) for an invalid secret. A too-small `out_buf` also returns 0, but
-/// then holds the truncated output rather than a diagnostic.
+/// Derive the authorized-keys entry (`mldsa87-sha384:...`) of a stored secret
+/// key, so the app can display it unmasked without persisting it separately.
+/// Writes the entry (79 bytes: give it 128) to `out_buf` on success (returns
+/// 1), or an error message (returns 0) for an invalid secret. A too-small
+/// `out_buf` also returns 0, but then holds the truncated output rather than a
+/// diagnostic.
 ///
 /// # Safety
 /// - `secret_key` may be null; otherwise it must point to readable bytes up to
@@ -351,7 +352,7 @@ pub unsafe extern "C" fn ezvpn_generate_client_key(out_buf: *mut c_char, out_len
 /// - `out_buf` must point to at least `out_len` writable bytes (may be null only
 ///   if `out_len` is 0).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ezvpn_client_public_key(
+pub unsafe extern "C" fn ezvpn_client_authorized_key(
     secret_key: *const c_char,
     out_buf: *mut c_char,
     out_len: usize,
@@ -367,9 +368,9 @@ pub unsafe extern "C" fn ezvpn_client_public_key(
             return 0;
         }
     };
-    match crate::ffi_common::client_public_key(secret) {
-        Ok(public) => {
-            if unsafe { write_cstr(out_buf, out_len, &public) } {
+    match crate::ffi_common::client_authorized_key(secret) {
+        Ok(entry) => {
+            if unsafe { write_cstr(out_buf, out_len, &entry) } {
                 1
             } else {
                 0
@@ -814,12 +815,12 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn key_exports_honor_buffer_contracts() {
-        check_key_exports(ezvpn_generate_client_key, ezvpn_client_public_key);
+        check_key_exports(ezvpn_generate_client_key, ezvpn_client_authorized_key);
     }
 
     #[test]
-    fn public_key_export_refuses_bad_secrets() {
-        check_refused_secret_keys(ezvpn_client_public_key);
+    fn authorized_key_export_refuses_bad_secrets() {
+        check_refused_secret_keys(ezvpn_client_authorized_key);
     }
 
     #[test]

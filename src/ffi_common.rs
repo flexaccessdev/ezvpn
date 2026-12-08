@@ -88,25 +88,26 @@ pub fn lock_ignoring_poison<T>(state: &Mutex<T>) -> std::sync::MutexGuard<'_, T>
 
 /// Generate a fresh client keypair and render the key document both FFI
 /// surfaces hand back:
-/// `{"created":"<UTC>","public_key":"mldsa87-pub:...","secret_key":"mldsa87-sec:..."}`
+/// `{"authorized_key":"mldsa87-sha384:...","created":"<UTC>","secret_key":"mldsa87-sec:..."}`
 ///
-/// An ML-DSA-87 public key is about 3.5 KB of text, so the document needs a
-/// 4 KiB buffer. The only failure is an unavailable system RNG.
+/// The document fits in 512 bytes. The only failure is an unavailable system
+/// RNG.
 pub fn generate_client_key_json() -> Result<String, String> {
     let key = ClientKey::generate().map_err(|e| format!("{e:#}"))?;
     Ok(serde_json::json!({
+        "authorized_key": crate::auth::authorized_key_entry(&key.public_key()),
         "created": crate::flexaccess_keys::rfc3339_utc(std::time::SystemTime::now()),
-        "public_key": key.public_str(),
         "secret_key": key.secret_str(),
     })
     .to_string())
 }
 
-/// Derive the public key (`mldsa87-pub:...`, about 3.5 KB of text) of a stored
-/// secret key, so an app can display it without persisting it separately.
-pub fn client_public_key(secret: &str) -> Result<String, String> {
+/// Derive the authorized-keys entry (`mldsa87-sha384:...`, 79 bytes) of a
+/// stored secret key, so an app can display it without persisting it
+/// separately.
+pub fn client_authorized_key(secret: &str) -> Result<String, String> {
     ClientKey::from_secret_str(secret.trim())
-        .map(|key| key.public_str())
+        .map(|key| crate::auth::authorized_key_entry(&key.public_key()))
         .map_err(|e| format!("invalid secret key: {e:#}"))
 }
 
@@ -150,8 +151,8 @@ pub(crate) mod test_support {
     }
 
     /// Drive one FFI surface's exported key functions through their buffer
-    /// contracts with a real key: the 4 KiB the header asks for, a buffer of
-    /// exactly the right size, one byte short, and room for only the NUL.
+    /// contracts with a real key: the 512 bytes the header asks for, a buffer
+    /// of exactly the right size, one byte short, and room for only the NUL.
     ///
     /// An ML-DSA-87 key is made and read by aws-lc, C code that Miri cannot
     /// call, so the callers leave this one out under Miri; what Miri checks
@@ -159,31 +160,40 @@ pub(crate) mod test_support {
     #[cfg(any(target_os = "ios", target_os = "macos", target_os = "windows"))]
     pub fn check_key_exports(
         generate: unsafe extern "C" fn(*mut c_char, usize) -> std::ffi::c_int,
-        public_key: unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> std::ffi::c_int,
+        authorized_key: unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> std::ffi::c_int,
     ) {
         use std::ffi::CString;
         const FILL: c_char = 0x55;
 
-        let mut doc = vec![FILL; 4096];
+        let mut doc = vec![FILL; 512];
         assert_eq!(unsafe { generate(doc.as_mut_ptr(), doc.len()) }, 1);
         let doc: serde_json::Value = serde_json::from_str(cstr(&doc)).unwrap();
         let secret = CString::new(doc["secret_key"].as_str().unwrap()).unwrap();
-        let public = doc["public_key"].as_str().unwrap();
+        let entry = doc["authorized_key"].as_str().unwrap();
+        assert!(entry.starts_with("mldsa87-sha384:"), "{entry}");
 
-        let mut exact = vec![FILL; public.len() + 1];
+        // The 128 bytes the header asks for.
+        let mut asked = vec![FILL; 128];
         assert_eq!(
-            unsafe { public_key(secret.as_ptr(), exact.as_mut_ptr(), exact.len()) },
+            unsafe { authorized_key(secret.as_ptr(), asked.as_mut_ptr(), asked.len()) },
             1
         );
-        assert_eq!(cstr(&exact), public);
+        assert_eq!(cstr(&asked), entry);
+
+        let mut exact = vec![FILL; entry.len() + 1];
+        assert_eq!(
+            unsafe { authorized_key(secret.as_ptr(), exact.as_mut_ptr(), exact.len()) },
+            1
+        );
+        assert_eq!(cstr(&exact), entry);
 
         // One byte short: truncated, and the NUL still lands inside.
-        let mut short = vec![FILL; public.len()];
+        let mut short = vec![FILL; entry.len()];
         assert_eq!(
-            unsafe { public_key(secret.as_ptr(), short.as_mut_ptr(), short.len()) },
+            unsafe { authorized_key(secret.as_ptr(), short.as_mut_ptr(), short.len()) },
             0
         );
-        assert_eq!(cstr(&short), &public[..public.len() - 1]);
+        assert_eq!(cstr(&short), &entry[..entry.len() - 1]);
 
         let mut nul_only = vec![FILL; 1];
         assert_eq!(
@@ -193,36 +203,36 @@ pub(crate) mod test_support {
         assert_eq!(nul_only[0], 0);
         assert_eq!(unsafe { generate(std::ptr::null_mut(), 0) }, 0);
         assert_eq!(
-            unsafe { public_key(secret.as_ptr(), std::ptr::null_mut(), 0) },
+            unsafe { authorized_key(secret.as_ptr(), std::ptr::null_mut(), 0) },
             0
         );
     }
 
-    /// Drive one FFI surface's public-key export through the secrets it
+    /// Drive one FFI surface's authorized-key export through the secrets it
     /// refuses: none, one that is not UTF-8, and one that is no key. No key is
     /// made or read, so this runs under Miri too, where each buffer being
     /// allocated at exactly the length passed makes a write past `out_len` (or
     /// a read past the secret's NUL) undefined behavior it reports.
     #[cfg(any(target_os = "ios", target_os = "macos", target_os = "windows"))]
     pub fn check_refused_secret_keys(
-        public_key: unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> std::ffi::c_int,
+        authorized_key: unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> std::ffi::c_int,
     ) {
         const FILL: c_char = 0x55;
 
         let mut err = vec![FILL; 128];
         assert_eq!(
-            unsafe { public_key(std::ptr::null(), err.as_mut_ptr(), err.len()) },
+            unsafe { authorized_key(std::ptr::null(), err.as_mut_ptr(), err.len()) },
             0
         );
         assert_eq!(cstr(&err), "secret_key is null");
         let not_utf8 = [0xffu8 as c_char, 0];
         assert_eq!(
-            unsafe { public_key(not_utf8.as_ptr(), err.as_mut_ptr(), err.len()) },
+            unsafe { authorized_key(not_utf8.as_ptr(), err.as_mut_ptr(), err.len()) },
             0
         );
         assert_eq!(cstr(&err), "secret_key is not valid UTF-8");
         assert_eq!(
-            unsafe { public_key(c"not-a-key".as_ptr(), err.as_mut_ptr(), err.len()) },
+            unsafe { authorized_key(c"not-a-key".as_ptr(), err.as_mut_ptr(), err.len()) },
             0
         );
         assert!(
@@ -234,12 +244,12 @@ pub(crate) mod test_support {
         // An error message that does not fit is cut, with its NUL inside.
         let mut short = vec![FILL; 8];
         assert_eq!(
-            unsafe { public_key(c"not-a-key".as_ptr(), short.as_mut_ptr(), short.len()) },
+            unsafe { authorized_key(c"not-a-key".as_ptr(), short.as_mut_ptr(), short.len()) },
             0
         );
         assert_eq!(cstr(&short), "invalid");
         assert_eq!(
-            unsafe { public_key(c"not-a-key".as_ptr(), std::ptr::null_mut(), 0) },
+            unsafe { authorized_key(c"not-a-key".as_ptr(), std::ptr::null_mut(), 0) },
             0
         );
     }
@@ -360,34 +370,42 @@ mod tests {
     fn generated_document_round_trips() {
         let json = generate_client_key_json().unwrap();
         // What the FFI headers tell a caller to allocate.
-        assert!(json.len() < 4096, "{} bytes", json.len());
+        assert!(json.len() < 512, "{} bytes", json.len());
         let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
         let secret = doc["secret_key"].as_str().unwrap();
-        let public = doc["public_key"].as_str().unwrap();
+        let entry = doc["authorized_key"].as_str().unwrap();
         assert!(doc["created"].as_str().is_some_and(|c| !c.is_empty()));
-        // The advertised public key is the one the secret actually derives.
-        assert_eq!(client_public_key(secret).unwrap(), public);
+        assert!(doc.get("public_key").is_none());
+        // The advertised entry is the one the secret actually derives, and it
+        // admits that key on a server.
+        let derived = client_authorized_key(secret).unwrap();
+        assert_eq!(derived, entry);
+        // What the header tells a caller to allocate for the entry alone.
+        assert!(derived.len() < 128, "{} bytes", derived.len());
+        let key = ClientKey::from_secret_str(secret).unwrap();
+        let keys = crate::flexaccess_keys::parse_authorized_keys(entry, "test").unwrap();
+        assert!(keys.contains(&key.public_key()));
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn public_key_tolerates_whitespace() {
+    fn authorized_key_tolerates_whitespace() {
         let json = generate_client_key_json().unwrap();
         let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
         let secret = doc["secret_key"].as_str().unwrap();
         assert_eq!(
-            client_public_key(&format!("  {secret}\n")).unwrap(),
-            doc["public_key"].as_str().unwrap()
+            client_authorized_key(&format!("  {secret}\n")).unwrap(),
+            doc["authorized_key"].as_str().unwrap()
         );
     }
 
     #[test]
-    fn public_key_rejects_garbage_and_retired_formats() {
+    fn authorized_key_rejects_garbage_and_retired_formats() {
         for secret in [
             "not-a-key",
             "ed25519-sec:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         ] {
-            let err = client_public_key(secret).unwrap_err();
+            let err = client_authorized_key(secret).unwrap_err();
             assert!(err.contains("invalid secret key"), "{err}");
         }
     }
