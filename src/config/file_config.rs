@@ -44,10 +44,10 @@ pub struct ServerAuthConfig {
     /// it on every connection, and clients pin its fingerprint. Always a file
     /// — there is no inline variant.
     pub auth_key_file: Option<PathBuf>,
-    /// File of authorized client keys (ssh `authorized_keys` style: one
-    /// `mldsa87-sha384:...` entry per line, optional trailing comment). Always
-    /// a file — there is no inline variant.
-    pub authorized_keys_file: Option<PathBuf>,
+    /// File of authorized clients (ssh `authorized_keys` style: one client's
+    /// `mldsa87-sha384:...` public key ID per line, optional trailing comment
+    /// naming the client). Always a file — there is no inline variant.
+    pub authorized_clients_file: Option<PathBuf>,
 }
 
 /// iroh transport and identity configuration (server). `[iroh]` section.
@@ -234,11 +234,11 @@ const MISSING_SERVER_AUTH_KEY_FILE: &str = "[auth] 'auth_key_file' is required: 
      and give each client its fingerprint (`flexaccess-keys show-auth-key --fingerprint \
      --private-key-file <FILE>`, also logged at server startup) as its server_fingerprint.";
 
-/// The server config names no `authorized_keys_file`.
-const MISSING_AUTHORIZED_KEYS_FILE: &str = "[auth] 'authorized_keys_file' is required. Each client generates a keypair \
-     with: flexaccess-keys generate-auth-key -o <FILE>, then puts its \
-     authorized-keys entry (one 'mldsa87-sha384:...' per line, from `flexaccess-keys \
-     show-auth-key --private-key-file <FILE>`) in that file.";
+/// The server config names no `authorized_clients_file`.
+const MISSING_AUTHORIZED_CLIENTS_FILE: &str = "[auth] 'authorized_clients_file' is required. Each client generates a keypair \
+     with: flexaccess-keys generate-auth-key -o <FILE>, then has its \
+     public key ID (one 'mldsa87-sha384:...' per line, from `flexaccess-keys \
+     show-auth-key --private-key-file <FILE>`) added to that file.";
 
 impl VpnServerConfig {
     pub fn validate(&self) -> Result<()> {
@@ -263,8 +263,8 @@ impl VpnServerConfig {
             anyhow::bail!(MISSING_SERVER_AUTH_KEY_FILE);
         }
 
-        if self.auth.authorized_keys_file.is_none() {
-            anyhow::bail!(MISSING_AUTHORIZED_KEYS_FILE);
+        if self.auth.authorized_clients_file.is_none() {
+            anyhow::bail!(MISSING_AUTHORIZED_CLIENTS_FILE);
         }
 
         validate_vpn_networks(
@@ -381,7 +381,7 @@ pub struct ResolvedVpnServerConfig {
     pub secret_file: Option<PathBuf>,
     pub relay_config: RelayConfig,
     pub auth_key_file: Option<PathBuf>,
-    pub authorized_keys_file: Option<PathBuf>,
+    pub authorized_clients_file: Option<PathBuf>,
 }
 
 impl ResolvedVpnServerConfig {
@@ -403,8 +403,8 @@ impl ResolvedVpnServerConfig {
             anyhow::bail!(MISSING_SERVER_AUTH_KEY_FILE);
         }
 
-        if auth.authorized_keys_file.is_none() {
-            anyhow::bail!(MISSING_AUTHORIZED_KEYS_FILE);
+        if auth.authorized_clients_file.is_none() {
+            anyhow::bail!(MISSING_AUTHORIZED_CLIENTS_FILE);
         }
 
         validate_vpn_networks(
@@ -429,7 +429,7 @@ impl ResolvedVpnServerConfig {
                 iroh.relay_quic_addr_discovery,
             )?,
             auth_key_file: auth.auth_key_file.as_deref().map(expand_tilde),
-            authorized_keys_file: auth.authorized_keys_file.as_deref().map(expand_tilde),
+            authorized_clients_file: auth.authorized_clients_file.as_deref().map(expand_tilde),
         })
     }
 }
@@ -657,7 +657,7 @@ network6 = "fd00::/64"
 
 [auth]
 auth_key_file = "./vpn-server-auth.key"
-authorized_keys_file = "./authorized_keys"
+authorized_clients_file = "./authorized_clients"
 
 [iroh]
 secret_file = "./vpn-server.key"
@@ -1046,18 +1046,18 @@ relay_quic_addr_discovery = {value}
         assert_eq!(resolved.relay_config.quic_addr_discovery(), Some(false));
     }
 
-    /// Resolution enforces the authorized-keys file itself, like `secret_file`:
-    /// `from_config` is reachable without `validate()` (FFI/embedders), and a
-    /// server with no key source must never come up.
+    /// Resolution enforces the authorized-clients file itself, like
+    /// `secret_file`: `from_config` is reachable without `validate()`
+    /// (FFI/embedders), and a server with no key source must never come up.
     #[test]
-    fn test_server_missing_authorized_keys_file_rejected() {
+    fn test_server_missing_authorized_clients_file_rejected() {
         let toml_str =
-            server_toml("").replace("authorized_keys_file = \"./authorized_keys\"\n", "");
+            server_toml("").replace("authorized_clients_file = \"./authorized_clients\"\n", "");
         let config: VpnServerConfig = toml::from_str(&toml_str).unwrap();
         let err = ResolvedVpnServerConfig::from_config(&config)
-            .expect_err("missing authorized_keys_file must be rejected");
+            .expect_err("missing authorized_clients_file must be rejected");
         assert!(
-            err.to_string().contains("authorized_keys_file"),
+            err.to_string().contains("authorized_clients_file"),
             "unexpected error: {err}"
         );
         assert!(config.validate().is_err());
@@ -1164,7 +1164,7 @@ network6 = "fd00::/64"
 
 [auth]
 auth_key_file = "./vpn-server-auth.key"
-authorized_keys_file = "./authorized_keys"
+authorized_clients_file = "./authorized_clients"
 
 [iroh]
 secret_file = "./vpn-server.key"
@@ -1286,7 +1286,7 @@ receive_window = 1048576
         // The non-iroh sections must populate, proving the rearranged layout binds.
         assert_eq!(config.network.network.as_deref(), Some("10.0.0.0/24"));
         assert!(config.auth.auth_key_file.is_some());
-        assert!(config.auth.authorized_keys_file.is_some());
+        assert!(config.auth.authorized_clients_file.is_some());
         assert!(config.iroh.as_ref().unwrap().secret_file.is_some());
     }
 

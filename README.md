@@ -106,8 +106,8 @@ two ways to use it:
 - Mutual public-key authentication with post-quantum signatures (ML-DSA-87)
   in the shared
   [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys) format:
-  a client pins the fingerprint of the server's key, and the server lists the
-  clients' keys by their `mldsa87-sha384:` entries in an
+  a client pins the fingerprint of the server's key, and the server lists its
+  authorized clients by their keys' `mldsa87-sha384:` public key IDs in an
   ssh-`authorized_keys`-style file
 - Optional dual-stack VPN operation with IPv4, IPv6, or both
 - Split tunneling through repeatable `--route` and `--route6`
@@ -139,7 +139,7 @@ The server's key and the CLI clients' keys are made with
 generate their own client key. Install it on the server and on each client.
 On the server, generate its key and print the fingerprint every client pins as
 its `server_fingerprint`; on a client, generate a key and print its
-authorized-keys entry to add to the server's `authorized_keys`:
+public key ID to add to the server's authorized-clients file:
 
 ```bash
 curl -sSL https://flexaccessdev.github.io/flexaccess-keys/install.sh | bash   # Linux, macOS
@@ -153,7 +153,7 @@ flexaccess-keys show-auth-key --private-key-file vpn-server-auth.key --fingerpri
 # client
 flexaccess-keys generate-auth-key -o client.key
 flexaccess-keys show-auth-key --private-key-file client.key
-#   → mldsa87-sha384:…   (add " alice laptop" after it on the server to name the key)
+#   → mldsa87-sha384:…   (add " alice laptop" after it on the server to name the client)
 ```
 
 ## Documentation
@@ -161,7 +161,7 @@ flexaccess-keys show-auth-key --private-key-file client.key
 User guides, on [flexaccess.dev/ezvpn](https://flexaccess.dev/ezvpn/):
 
 - [Set up a server](https://flexaccess.dev/ezvpn/server) — install, server
-  identity, authorized client keys, the server config, relays and address
+  identity, authorized clients, the server config, relays and address
   lookup, restarts, upgrades, and the server command reference
 - [Reach the whole site LAN](https://flexaccess.dev/ezvpn/site-gateway) — IP
   forwarding, firewall rules, and a return path by NAT or routing

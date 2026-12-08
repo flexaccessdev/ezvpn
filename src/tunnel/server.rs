@@ -5,7 +5,7 @@
 //! tunnels for each connected client. IP packets are framed and sent
 //! directly over the encrypted iroh QUIC connection.
 
-use crate::auth::{AuthorizedKeys, ServerKey};
+use crate::auth::{AuthorizedClients, ServerKey};
 use crate::config::{Ip6Strategy, VPN_MTU, VpnServerConfig, validate_ip6_strategy};
 use crate::control::{ClientEntry, ServerStatsView, ServerStatus, StatusSnapshot};
 use crate::error::{VpnError, VpnResult};
@@ -1263,7 +1263,11 @@ impl VpnServer {
 
         // Verify the client's public-key credential. Failures are logged with
         // the specific reason; the wire rejection stays generic.
-        if !verify_client_auth(&self.config.authorized_keys, &handshake.auth, &connection) {
+        if !verify_client_auth(
+            &self.config.authorized_clients,
+            &handshake.auth,
+            &connection,
+        ) {
             let response = VpnHandshakeResponse::rejected("Public-key authentication failed");
             if let Err(e) = pending.reject(&mut send, response).await {
                 log::debug!("Client {remote_id} was not told of its rejection: {e}");
@@ -2335,12 +2339,12 @@ fn admit_handshake(
     Some((incoming, pending))
 }
 
-/// Verify a client's public-key credential: the presented key must have an
-/// entry in the `authorized_keys` set, and the signature must be its proof of this
-/// connection's TLS session. Failures are logged (with the reason) but the
-/// wire rejection stays generic.
+/// Verify a client's public-key credential: the presented key's public key ID
+/// must be in the `authorized_clients` set, and the signature must be its
+/// proof of this connection's TLS session. Failures are logged (with the
+/// reason) but the wire rejection stays generic.
 fn verify_client_auth(
-    authorized_keys: &AuthorizedKeys,
+    authorized_clients: &AuthorizedClients,
     auth: &ClientAuthPayload,
     connection: &Connection,
 ) -> bool {
@@ -2352,10 +2356,10 @@ fn verify_client_auth(
             return false;
         }
     };
-    if !authorized_keys.contains(&public) {
+    if !authorized_clients.contains(&public) {
         log::warn!(
-            "Client {remote_id} presented a key that is not on the authorized-keys file: {}",
-            crate::auth::authorized_key_entry(&public)
+            "Client {remote_id} presented a key that is not in the authorized-clients file: {}",
+            crate::auth::public_key_id(&public)
         );
         return false;
     }
@@ -2599,7 +2603,7 @@ fn extract_udp_ports(packet: &[u8]) -> Option<(u16, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::test_support::{authorized_keys, client_key, server_key};
+    use crate::auth::test_support::{authorized_clients, client_key, server_key};
     use crate::tunnel::client::{HandshakeKeys, perform_handshake};
 
     /// Helper to create a random EndpointId for testing
@@ -3589,7 +3593,7 @@ mod tests {
     /// presents `presented`.
     async fn handshake(
         server_key: crate::auth::ServerKey,
-        authorized: AuthorizedKeys,
+        authorized: AuthorizedClients,
         pinned: crate::auth::Fingerprint,
         presented: crate::auth::ClientKey,
     ) -> Outcome {
@@ -3656,15 +3660,15 @@ mod tests {
         }
     }
 
-    /// A client that pins the server's key and holds an authorized key gets
-    /// through: both proofs are made and checked on the one connection.
+    /// A client that pins the server's key and is among its authorized clients
+    /// gets through: both proofs are made and checked on the one connection.
     #[tokio::test]
     async fn test_handshake_authenticates_both_ways() {
         let server = server_key(1);
         let alice = client_key(42);
         let outcome = handshake(
             server.clone(),
-            authorized_keys(&[&alice]),
+            authorized_clients(&[&alice]),
             server.fingerprint(),
             alice,
         )
@@ -3674,15 +3678,15 @@ mod tests {
         assert!(!outcome.closed_by_client);
     }
 
-    /// A client whose key is not on the authorized-keys file is told so, and
-    /// does not try again.
+    /// A client whose key is not in the authorized-clients file is told so,
+    /// and does not try again.
     #[tokio::test]
     async fn test_handshake_refuses_an_unauthorized_key() {
         let server = server_key(1);
         let alice = client_key(42);
         let outcome = handshake(
             server.clone(),
-            authorized_keys(&[&alice]),
+            authorized_clients(&[&alice]),
             server.fingerprint(),
             client_key(99),
         )
@@ -3704,7 +3708,7 @@ mod tests {
         let alice = client_key(42);
         let outcome = handshake(
             server_key(2),
-            authorized_keys(&[&alice]),
+            authorized_clients(&[&alice]),
             server_key(1).fingerprint(),
             alice,
         )

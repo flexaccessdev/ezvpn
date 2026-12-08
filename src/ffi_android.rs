@@ -253,7 +253,7 @@ pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_protocolVersion<'ca
 }
 
 /// `generateClientKey(): String` — the
-/// `{"authorized_key":…,"created":…,"secret_key":…}` document.
+/// `{"created":…,"public_key_id":…,"secret_key":…}` document.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_generateClientKey<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
@@ -268,11 +268,11 @@ pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_generateClientKey<'
         .0
 }
 
-/// `clientAuthorizedKey(secret: String): String` — the authorized-keys entry
+/// `clientPublicKeyId(secret: String): String` — the public key ID
 /// (`mldsa87-sha384:…`) of a secret key; throws for one that does not parse,
 /// which makes this the validator for a pasted key too.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_clientAuthorizedKey<'caller>(
+pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_clientPublicKeyId<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
     secret: JString<'caller>,
@@ -280,8 +280,8 @@ pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_clientAuthorizedKey
     unowned_env
         .with_env(|env| -> NativeResult<RawString> {
             let secret = get_string(env, &secret, "secret")?;
-            let entry = crate::ffi_common::client_authorized_key(&secret)?;
-            new_string(env, &entry)
+            let id = crate::ffi_common::client_public_key_id(&secret)?;
+            new_string(env, &id)
         })
         .resolve::<ThrowIllegalState>()
         .0

@@ -40,8 +40,8 @@
 //!
 //! ## Config JSON (input to `ezvpn_start`)
 //!
-//! `auth_key` (the client's `mldsa87-sec:...` secret key, whose authorized-keys
-//! entry must be on the server's authorized-keys file), `server_node_id` and
+//! `auth_key` (the client's `mldsa87-sec:...` secret key, whose public key ID
+//! must be in the server's authorized-clients file), `server_node_id` and
 //! `server_fingerprint` (the `SHA384:...` fingerprint of the server's
 //! authentication key, as the server logs it at startup; the server has to
 //! prove that key on every connection before the client sends it anything, its
@@ -238,9 +238,9 @@ pub extern "C" fn ezvpn_protocol_version() -> u16 {
 }
 
 /// Generate a fresh client authentication keypair. Writes
-/// `{"authorized_key":"mldsa87-sha384:...","created":"<UTC>","secret_key":"mldsa87-sec:..."}`
-/// to `out_buf`. The GUI stores the secret key and shows the authorized-keys
-/// entry (never a secret) for the user to put on the server's authorized-keys
+/// `{"created":"<UTC>","public_key_id":"mldsa87-sha384:...","secret_key":"mldsa87-sec:..."}`
+/// to `out_buf`. The GUI stores the secret key and shows the public key ID
+/// (never a secret) for the user to add to the server's authorized-clients
 /// file. The document fits in 512 bytes.
 ///
 /// Returns 1 on success, 0 if `out_buf` is too small or key generation failed
@@ -268,9 +268,9 @@ pub unsafe extern "C" fn ezvpn_generate_client_key(out_buf: *mut c_char, out_len
     }
 }
 
-/// Derive the authorized-keys entry (`mldsa87-sha384:...`) of a stored secret
-/// key, so the GUI can display it unmasked without persisting it separately.
-/// Writes the entry (79 bytes: give it 128) to `out_buf` on success (returns
+/// Derive the public key ID (`mldsa87-sha384:...`) of a stored secret key, so
+/// the GUI can display it unmasked without persisting it separately. Writes
+/// the public key ID (79 bytes: give it 128) to `out_buf` on success (returns
 /// 1), or an error message (returns 0) for an invalid secret. A too-small
 /// `out_buf` also returns 0, but then holds the truncated output rather than a
 /// diagnostic.
@@ -282,7 +282,7 @@ pub unsafe extern "C" fn ezvpn_generate_client_key(out_buf: *mut c_char, out_len
 /// - `out_buf` must point to at least `out_len` writable bytes (may be null only
 ///   if `out_len` is 0).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ezvpn_client_authorized_key(
+pub unsafe extern "C" fn ezvpn_client_public_key_id(
     secret_key: *const c_char,
     out_buf: *mut c_char,
     out_len: usize,
@@ -298,9 +298,9 @@ pub unsafe extern "C" fn ezvpn_client_authorized_key(
             return 0;
         }
     };
-    match crate::ffi_common::client_authorized_key(secret) {
-        Ok(entry) => {
-            if unsafe { write_cstr(out_buf, out_len, &entry) } {
+    match crate::ffi_common::client_public_key_id(secret) {
+        Ok(id) => {
+            if unsafe { write_cstr(out_buf, out_len, &id) } {
                 1
             } else {
                 0
@@ -724,12 +724,12 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn key_exports_honor_buffer_contracts() {
-        check_key_exports(ezvpn_generate_client_key, ezvpn_client_authorized_key);
+        check_key_exports(ezvpn_generate_client_key, ezvpn_client_public_key_id);
     }
 
     #[test]
-    fn authorized_key_export_refuses_bad_secrets() {
-        check_refused_secret_keys(ezvpn_client_authorized_key);
+    fn public_key_id_export_refuses_bad_secrets() {
+        check_refused_secret_keys(ezvpn_client_public_key_id);
     }
 
     #[test]

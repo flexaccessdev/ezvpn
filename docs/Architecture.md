@@ -137,7 +137,7 @@ sequenceDiagram
     S-->>C: ServerProof {public_key, signature of the TLS session}
     C->>C: Verify the key is the pinned server_fingerprint and proves this session
     C->>S: VpnHandshake {device_id, auth: public_key + signature of the TLS session}
-    S->>S: Verify key on authorized_keys, signature valid for this session
+    S->>S: Verify key is among the authorized clients, signature valid for this session
     S->>S: Allocate IP(s) from pool(s)
     S-->>C: VpnHandshakeResponse {assigned_ip, network, server_ip, ...}
     S->>S: Store client (EndpointId, device_id)
@@ -655,12 +655,12 @@ The protocol version is checked at two different layers. Both checks use the one
 The server and every client hold an ML-DSA-87 keypair in the shared
 [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys) format
 (`mldsa87-sec:` / `mldsa87-pub:` tokens, a public key's SHA-384 as a
-`mldsa87-sha384:` authorized-keys entry or a `SHA384:` server fingerprint, key
+`mldsa87-sha384:` public key ID or a `SHA384:` server fingerprint, key
 files, and the `generate-auth-key` / `show-auth-key` CLI all live there — this
 repo only parses, signs, and verifies). The server keeps its own key in a file
-(`[auth] auth_key_file`) and the accepted client keys, one `mldsa87-sha384:`
-entry each, in an ssh-`authorized_keys`-style file
-(`[auth] authorized_keys_file`). A client
+(`[auth] auth_key_file`) and its authorized clients, one `mldsa87-sha384:`
+public key ID each, in an ssh-`authorized_keys`-style file
+(`[auth] authorized_clients_file`). A client
 pins the server's key by its fingerprint (`[auth] server_fingerprint`), which
 the server logs at startup.
 
@@ -692,8 +692,8 @@ On the handshake stream (`src/tunnel/signaling.rs`):
    comes from a peer that has not authenticated and is never logged.
 4. The client sends its `VpnHandshake` with its public key and its proof. The
    server (`verify_client_auth`, `src/tunnel/server.rs`) checks that the public
-   key parses and has an entry in the authorized-keys set, and that the
-   signature is its proof of this connection.
+   key parses, that its public key ID is in the authorized-clients set, and
+   that the signature is its proof of this connection.
 
 Each failure is logged with its specific reason, but the wire rejection stays
 generic (`"Public-key authentication failed"`). Verification happens before the

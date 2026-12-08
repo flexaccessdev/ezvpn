@@ -1078,13 +1078,13 @@ async fn show_list(role: LockRole, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// Shown when the server has no client keys to authorize against — either no
-/// `authorized_keys_file` was configured, or the configured file held none.
-const NO_AUTHORIZED_KEYS_HELP: &str = "VPN server requires at least one authorized client key.\n\
+/// Shown when the server has no clients to authorize against — either no
+/// `authorized_clients_file` was configured, or the configured file held none.
+const NO_AUTHORIZED_CLIENTS_HELP: &str = "VPN server requires at least one authorized client.\n\
      Each client generates a keypair with: flexaccess-keys generate-auth-key -o <FILE>\n\
-     Put each key's authorized-keys entry (one `mldsa87-sha384:...` per line, from \
+     Put each key's public key ID (one `mldsa87-sha384:...` per line, from \
      `flexaccess-keys show-auth-key --private-key-file <FILE>`) in a file and set \
-     authorized_keys_file in the config.";
+     authorized_clients_file in the config.";
 
 /// Run VPN server.
 async fn run_vpn_server(resolved: ResolvedVpnServerConfig) -> Result<()> {
@@ -1120,19 +1120,19 @@ async fn run_vpn_server(resolved: ResolvedVpnServerConfig) -> Result<()> {
         .transpose()
         .context("Invalid server IPv6 address")?;
 
-    // Load the authorized client keys (required for VPN server)
-    let authorized_keys = match resolved.authorized_keys_file.as_deref() {
+    // Load the authorized clients (required for VPN server)
+    let authorized_clients = match resolved.authorized_clients_file.as_deref() {
         Some(path) => {
-            auth::load_authorized_keys(path).context("Failed to load the authorized client keys")?
+            auth::load_authorized_clients(path).context("Failed to load the authorized clients")?
         }
-        None => anyhow::bail!(NO_AUTHORIZED_KEYS_HELP),
+        None => anyhow::bail!(NO_AUTHORIZED_CLIENTS_HELP),
     };
 
-    if authorized_keys.is_empty() {
-        anyhow::bail!(NO_AUTHORIZED_KEYS_HELP);
+    if authorized_clients.is_empty() {
+        anyhow::bail!(NO_AUTHORIZED_CLIENTS_HELP);
     }
 
-    log::info!("Loaded {} authorized client key(s)", authorized_keys.len());
+    log::info!("Loaded {} authorized client(s)", authorized_clients.len());
 
     // Load the server's own authentication key (required): the key it proves
     // to every client, which pins its fingerprint.
@@ -1167,7 +1167,7 @@ async fn run_vpn_server(resolved: ResolvedVpnServerConfig) -> Result<()> {
         ip6_strategy: resolved.ip6_strategy,
         max_clients: 254,
         server_key,
-        authorized_keys,
+        authorized_clients,
     };
 
     // Fail fast if we lack the privileges to create the TUN device, before
@@ -1259,16 +1259,16 @@ async fn run_vpn_client(
             "VPN client requires an authentication keypair.\n\
              Generate one with: flexaccess-keys generate-auth-key -o <FILE>\n\
              Then pass --auth-key-file <FILE> (or --auth-key <SECRET>), or set \
-             auth_key_file in the config, and put the key's authorized-keys entry \
-             (`flexaccess-keys show-auth-key --private-key-file <FILE>`) on the \
-             server's authorized_keys_file."
+             auth_key_file in the config, and add the key's public key ID \
+             (`flexaccess-keys show-auth-key --private-key-file <FILE>`) to the \
+             server's authorized_clients_file."
         );
     };
 
-    // Never a secret: the entry a server operator adds for this key.
+    // Never a secret: what a server operator adds to admit this key.
     log::info!(
-        "Client auth key (authorized-keys entry): {}",
-        auth::authorized_key_entry(&client_key.public_key())
+        "Client auth key (public key ID): {}",
+        auth::public_key_id(&client_key.public_key())
     );
     log::info!(
         "Expecting the server key with fingerprint: {}",

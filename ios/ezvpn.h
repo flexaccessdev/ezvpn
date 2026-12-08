@@ -49,12 +49,11 @@ uint16_t ezvpn_protocol_version(void);
  * Generate a fresh client authentication keypair.
  *
  * out_buf/out_len : caller buffer. On success receives
- *   {"authorized_key":"mldsa87-sha384:...","created":"<UTC>",
+ *   {"created":"<UTC>","public_key_id":"mldsa87-sha384:...",
  *    "secret_key":"mldsa87-sec:..."}
  *   Store the secret key in the keychain and pass it back as the config's
- *   auth_key; show the authorized-keys entry (never a secret) so the user can
- *   put it on the server's authorized_keys file. The document fits in 512
- *   bytes.
+ *   auth_key; show the public key ID (never a secret) so the user can add it
+ *   to the server's authorized-clients file. The document fits in 512 bytes.
  *
  * Returns 1 on success, 0 if out_buf is too small or key generation failed
  * (system RNG unavailable, in which case out_buf holds the error message).
@@ -65,17 +64,17 @@ uint16_t ezvpn_protocol_version(void);
 int ezvpn_generate_client_key(char *out_buf, size_t out_len);
 
 /*
- * Derive the authorized-keys entry ("mldsa87-sha384:...") of a stored secret
- * key, so the app can display it without persisting it separately.
+ * Derive the public key ID ("mldsa87-sha384:...") of a stored secret key, so
+ * the app can display it without persisting it separately.
  *
  * secret_key : NUL-terminated UTF-8 "mldsa87-sec:..." token.
- * out_buf/out_len : receives the entry (79 bytes: give it 128) on success, or
- *   an error message on failure. Always NUL-terminated.
+ * out_buf/out_len : receives the public key ID (79 bytes: give it 128) on
+ *   success, or an error message on failure. Always NUL-terminated.
  *
  * Returns 1 on success, 0 on failure (invalid secret, or out_buf too small —
  * in which case out_buf holds truncated output rather than a diagnostic).
  */
-int ezvpn_client_authorized_key(const char *secret_key, char *out_buf, size_t out_len);
+int ezvpn_client_public_key_id(const char *secret_key, char *out_buf, size_t out_len);
 
 /*
  * Connect to the server and perform the handshake.
@@ -86,10 +85,10 @@ int ezvpn_client_authorized_key(const char *secret_key, char *out_buf, size_t ou
  *    "relay_urls":[],"relay_auth_token":null,
  *    "relay_quic_addr_discovery":null,
  *    "routes":["10.0.0.0/8"],"routes6":["fd00::/8"]}
- *   auth_key is the client's ML-DSA-87 secret key; its authorized-keys entry
- *   ("mldsa87-sha384:...", from ezvpn_client_authorized_key) must be on the
- *   server's authorized_keys file, while the handshake sends the full public
- *   key ("mldsa87-pub:...") with its proof. server_fingerprint is the
+ *   auth_key is the client's ML-DSA-87 secret key; its public key ID
+ *   ("mldsa87-sha384:...", from ezvpn_client_public_key_id) must be in the
+ *   server's authorized-clients file, while the handshake sends the full
+ *   public key ("mldsa87-pub:...") with its proof. server_fingerprint is the
  *   fingerprint of the server's authentication key, as the server logs it at
  *   startup: the server has to prove that key on every connection before the
  *   client sends it anything, its own key included. Both and server_node_id
