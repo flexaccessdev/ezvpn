@@ -124,11 +124,14 @@ int ezvpn_client_authorized_key(const char *secret_key, char *out_buf, size_t ou
  *    "relay_quic_addr_discovery":null,
  *    "routes":["10.0.0.0/8"],"routes6":["fd00::/8"],
  *    "instance":"default","auto_reconnect":true,"max_reconnect_attempts":null}
- *   auth_key is the client's ML-DSA-87 secret key; its public half must be on
- *   the server's authorized_keys file. server_fingerprint is the fingerprint
- *   of the server's authentication key, as the server logs it at startup: the
- *   server has to prove that key on every connection before the client sends
- *   it anything, its own key included. Both and server_node_id are required;
+ *   auth_key is the client's ML-DSA-87 secret key; its authorized-keys entry
+ *   ("mldsa87-sha384:...", from ezvpn_client_authorized_key) must be on the
+ *   server's authorized_keys file, while the handshake sends the full public
+ *   key ("mldsa87-pub:...") with its proof. server_fingerprint is the
+ *   fingerprint of the server's authentication key, as the server logs it at
+ *   startup: the server has to prove that key on every connection before the
+ *   client sends it anything, its own key included. Both and server_node_id
+ *   are required;
  *   max_reconnect_attempts may be null. relay_urls, relay_auth_token,
  *   relay_quic_addr_discovery, routes, routes6, exclude_direct_paths,
  *   instance, and auto_reconnect are optional.
