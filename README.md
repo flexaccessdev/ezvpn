@@ -106,8 +106,9 @@ two ways to use it:
 - Mutual public-key authentication with post-quantum signatures (ML-DSA-87)
   in the shared
   [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys) format:
-  a client pins the fingerprint of the server's key, and the server keeps the
-  clients' public keys in an ssh-`authorized_keys`-style file
+  a client pins the fingerprint of the server's key, and the server lists the
+  clients' keys by their `mldsa87-sha384:` entries in an
+  ssh-`authorized_keys`-style file
 - Optional dual-stack VPN operation with IPv4, IPv6, or both
 - Split tunneling through repeatable `--route` and `--route6`
 - Auto-reconnect using QUIC keep-alive and idle-timeout health checks
@@ -137,22 +138,22 @@ The server's key and the CLI clients' keys are made with
 [`flexaccess-keys`](https://github.com/flexaccessdev/flexaccess-keys); the apps
 generate their own client key. Install it on the server and on each client.
 On the server, generate its key and print the fingerprint every client pins as
-its `server_fingerprint`; on a client, generate a key and print the public
-entry to add to the server's `authorized_keys`:
+its `server_fingerprint`; on a client, generate a key and print its
+authorized-keys entry to add to the server's `authorized_keys`:
 
 ```bash
 curl -sSL https://flexaccessdev.github.io/flexaccess-keys/install.sh | bash   # Linux, macOS
 irm https://flexaccessdev.github.io/flexaccess-keys/install.ps1 | iex          # Windows PowerShell
 
 # server
-flexaccess-keys generate-auth-key "vpn server" -o vpn-server-auth.key
+flexaccess-keys generate-auth-key -o vpn-server-auth.key
 flexaccess-keys show-auth-key --private-key-file vpn-server-auth.key --fingerprint
 #   → SHA384:…
 
 # client
-flexaccess-keys generate-auth-key "alice laptop" -o client.key
+flexaccess-keys generate-auth-key -o client.key
 flexaccess-keys show-auth-key --private-key-file client.key
-#   → mldsa87-pub:… alice laptop
+#   → mldsa87-sha384:…   (add " alice laptop" after it on the server to name the key)
 ```
 
 ## Documentation

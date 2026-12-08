@@ -654,11 +654,13 @@ The protocol version is checked at two different layers. Both checks use the one
 
 The server and every client hold an ML-DSA-87 keypair in the shared
 [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys) format
-(`mldsa87-sec:` / `mldsa87-pub:` tokens, `SHA384:` fingerprints, key files, and
-the `generate-auth-key` / `show-auth-key` CLI all live there — this repo only
-parses, signs, and verifies). The server keeps its own key in a file
-(`[auth] auth_key_file`) and the accepted client public keys in an
-ssh-`authorized_keys`-style file (`[auth] authorized_keys_file`). A client
+(`mldsa87-sec:` / `mldsa87-pub:` tokens, a public key's SHA-384 as a
+`mldsa87-sha384:` authorized-keys entry or a `SHA384:` server fingerprint, key
+files, and the `generate-auth-key` / `show-auth-key` CLI all live there — this
+repo only parses, signs, and verifies). The server keeps its own key in a file
+(`[auth] auth_key_file`) and the accepted client keys, one `mldsa87-sha384:`
+entry each, in an ssh-`authorized_keys`-style file
+(`[auth] authorized_keys_file`). A client
 pins the server's key by its fingerprint (`[auth] server_fingerprint`), which
 the server logs at startup.
 
@@ -690,8 +692,8 @@ On the handshake stream (`src/tunnel/signaling.rs`):
    comes from a peer that has not authenticated and is never logged.
 4. The client sends its `VpnHandshake` with its public key and its proof. The
    server (`verify_client_auth`, `src/tunnel/server.rs`) checks that the public
-   key parses and is on the authorized-keys set, and that the signature is its
-   proof of this connection.
+   key parses and has an entry in the authorized-keys set, and that the
+   signature is its proof of this connection.
 
 Each failure is logged with its specific reason, but the wire rejection stays
 generic (`"Public-key authentication failed"`). Verification happens before the

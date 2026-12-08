@@ -158,7 +158,7 @@ impl ServerProof {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientAuthPayload {
     /// The client's authentication public key (`mldsa87-pub:...`), which
-    /// must be on the server's authorized-keys file.
+    /// must have an entry on the server's authorized-keys file.
     pub public_key: String,
     /// base64url ML-DSA-87 signature of the connection's TLS session under
     /// that key (see [`crate::auth::sign_client_proof`]), so a captured
@@ -181,7 +181,7 @@ pub struct VpnHandshake {
     /// Client's unique device ID (randomly generated per session).
     pub device_id: u64,
     /// Public-key credential. Always present — every client authenticates with
-    /// a keypair whose public half is on the server's authorized-keys file.
+    /// a keypair whose entry is on the server's authorized-keys file.
     pub auth: ClientAuthPayload,
 }
 

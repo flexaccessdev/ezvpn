@@ -87,12 +87,11 @@ uint16_t ezvpn_protocol_version(void);
  * Generate a fresh client authentication keypair.
  *
  * out_buf/out_len : caller buffer. On success receives
- *   {"created":"<UTC>","public_key":"mldsa87-pub:...",
+ *   {"authorized_key":"mldsa87-sha384:...","created":"<UTC>",
  *    "secret_key":"mldsa87-sec:..."}
  *   Store the secret key and pass it back as the config's auth_key; show the
- *   public key (never a secret) so the user can put it on the server's
- *   authorized_keys file. An ML-DSA-87 public key is about 3.5 KB of text:
- *   give the document 4 KiB.
+ *   authorized-keys entry (never a secret) so the user can put it on the
+ *   server's authorized_keys file. The document fits in 512 bytes.
  *
  * Returns 1 on success, 0 if out_buf is too small or key generation failed
  * (system RNG unavailable, in which case out_buf holds the error message).
@@ -103,17 +102,17 @@ uint16_t ezvpn_protocol_version(void);
 int ezvpn_generate_client_key(char *out_buf, size_t out_len);
 
 /*
- * Derive the public key ("mldsa87-pub:...") of a stored secret key, so the GUI
- * can display it without persisting it separately.
+ * Derive the authorized-keys entry ("mldsa87-sha384:...") of a stored secret
+ * key, so the GUI can display it without persisting it separately.
  *
  * secret_key : NUL-terminated UTF-8 "mldsa87-sec:..." token.
- * out_buf/out_len : receives the public key (about 3.5 KB: give it 4 KiB) on
- *   success, or an error message on failure. Always NUL-terminated.
+ * out_buf/out_len : receives the entry (79 bytes: give it 128) on success, or
+ *   an error message on failure. Always NUL-terminated.
  *
  * Returns 1 on success, 0 on failure (invalid secret, or out_buf too small —
  * in which case out_buf holds truncated output rather than a diagnostic).
  */
-int ezvpn_client_public_key(const char *secret_key, char *out_buf, size_t out_len);
+int ezvpn_client_authorized_key(const char *secret_key, char *out_buf, size_t out_len);
 
 /*
  * Start the VPN client and its (optionally reconnecting) run loop.

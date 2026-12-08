@@ -12,7 +12,7 @@
 #
 # Config is grouped by purpose:
 #   [network] - VPN tunnel addressing (the VPN itself)
-#   [auth]    - authorized client public keys
+#   [auth]    - the server's key and the authorized client keys
 #   [iroh]    - iroh transport: identity, relays, address lookup
 #
 # There are deliberately no performance/tuning knobs (WireGuard/Tailscale
@@ -102,23 +102,24 @@ network = "10.0.0.0/24"
 # The server's own authentication key. Generate it once, and give every client
 # its fingerprint (SHA384:...), which the client sets as its server_fingerprint;
 # the server also logs the fingerprint at startup.
-#   flexaccess-keys generate-auth-key "vpn server" -o vpn-server-auth.key
+#   flexaccess-keys generate-auth-key -o vpn-server-auth.key
 #   flexaccess-keys show-auth-key --private-key-file vpn-server-auth.key --fingerprint
 # This is not the iroh identity ([iroh] secret_file), which only locates the
 # server; replacing this key changes the fingerprint every client must pin.
 auth_key_file = "./vpn-server-auth.key"
 
 # The clients this server accepts. Each client generates its own keypair and
-# gives you the public half; you list the accepted public keys here, ssh
-# authorized_keys style.
-#   flexaccess-keys generate-auth-key "alice laptop" -o client.key   # on the client
-#   flexaccess-keys show-auth-key --private-key-file client.key      # its public entry
+# gives you its authorized-keys entry (the `mldsa87-sha384:` line of the key
+# file); you list the accepted entries here, ssh authorized_keys style. The
+# secret never leaves the client.
+#   flexaccess-keys generate-auth-key -o client.key                  # on the client
+#   flexaccess-keys show-auth-key --private-key-file client.key      # its entry
 #
-# File format: one `mldsa87-pub:...` per line, optional trailing comment;
-# `#` lines and blank lines are ignored. Example:
+# File format: one `mldsa87-sha384:...` entry per line, optional trailing
+# comment naming the key; `#` lines and blank lines are ignored. Example:
 #   # ./authorized_keys
-#   mldsa87-pub:AAAA...  alice laptop
-#   mldsa87-pub:BBBB...  build server
+#   mldsa87-sha384:AAAA...  alice laptop
+#   mldsa87-sha384:BBBB...  build server
 authorized_keys_file = "./authorized_keys"
 
 # ============================================================================
@@ -173,8 +174,9 @@ secret_file = "./vpn-server.key"
 # Optional shared bearer token for a private relay deployment. When set, it is
 # sent to every custom relay as an "Authorization: Bearer <token>" header. It is
 # only valid together with relay_urls (above) — setting it with the default
-# relays is rejected at startup. All endpoints (server and clients) that use the
-# private relay must present the same token.
+# relays is rejected at startup. Every relay URL must then be https:// or wss://:
+# the token is only ever sent over TLS. All endpoints (server and clients) that
+# use the private relay must present the same token.
 # relay_auth_token = "your-shared-relay-token"
 #
 # Whether the custom relays serve QUIC address discovery, all of them or none

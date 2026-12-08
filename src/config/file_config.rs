@@ -34,8 +34,8 @@ pub struct ServerNetworkConfig {
     pub ip6_strategy: Ip6Strategy,
 }
 
-/// The server's own authentication key and the client public keys it
-/// accepts. `[auth]` section.
+/// The server's own authentication key and the client keys it accepts.
+/// `[auth]` section.
 #[derive(Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct ServerAuthConfig {
@@ -44,9 +44,9 @@ pub struct ServerAuthConfig {
     /// it on every connection, and clients pin its fingerprint. Always a file
     /// — there is no inline variant.
     pub auth_key_file: Option<PathBuf>,
-    /// File of authorized client public keys (ssh `authorized_keys` style: one
-    /// `mldsa87-pub:...` per line, optional trailing comment). Always a file —
-    /// there is no inline variant.
+    /// File of authorized client keys (ssh `authorized_keys` style: one
+    /// `mldsa87-sha384:...` entry per line, optional trailing comment). Always
+    /// a file — there is no inline variant.
     pub authorized_keys_file: Option<PathBuf>,
 }
 
@@ -237,7 +237,8 @@ const MISSING_SERVER_AUTH_KEY_FILE: &str = "[auth] 'auth_key_file' is required: 
 /// The server config names no `authorized_keys_file`.
 const MISSING_AUTHORIZED_KEYS_FILE: &str = "[auth] 'authorized_keys_file' is required. Each client generates a keypair \
      with: flexaccess-keys generate-auth-key -o <FILE>, then puts its \
-     authorized-key entry (one 'mldsa87-pub:...' per line) in that file.";
+     authorized-keys entry (one 'mldsa87-sha384:...' per line, from `flexaccess-keys \
+     show-auth-key --private-key-file <FILE>`) in that file.";
 
 impl VpnServerConfig {
     pub fn validate(&self) -> Result<()> {

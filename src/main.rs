@@ -1080,9 +1080,9 @@ async fn show_list(role: LockRole, json: bool) -> Result<()> {
 
 /// Shown when the server has no client keys to authorize against — either no
 /// `authorized_keys_file` was configured, or the configured file held none.
-const NO_AUTHORIZED_KEYS_HELP: &str = "VPN server requires at least one authorized client public key.\n\
+const NO_AUTHORIZED_KEYS_HELP: &str = "VPN server requires at least one authorized client key.\n\
      Each client generates a keypair with: flexaccess-keys generate-auth-key -o <FILE>\n\
-     Put each key's authorized-key entry (one `mldsa87-pub:...` per line, from \
+     Put each key's authorized-keys entry (one `mldsa87-sha384:...` per line, from \
      `flexaccess-keys show-auth-key --private-key-file <FILE>`) in a file and set \
      authorized_keys_file in the config.";
 
@@ -1120,7 +1120,7 @@ async fn run_vpn_server(resolved: ResolvedVpnServerConfig) -> Result<()> {
         .transpose()
         .context("Invalid server IPv6 address")?;
 
-    // Load the authorized client public keys (required for VPN server)
+    // Load the authorized client keys (required for VPN server)
     let authorized_keys = match resolved.authorized_keys_file.as_deref() {
         Some(path) => {
             auth::load_authorized_keys(path).context("Failed to load the authorized client keys")?
@@ -1259,18 +1259,16 @@ async fn run_vpn_client(
             "VPN client requires an authentication keypair.\n\
              Generate one with: flexaccess-keys generate-auth-key -o <FILE>\n\
              Then pass --auth-key-file <FILE> (or --auth-key <SECRET>), or set \
-             auth_key_file in the config, and put the key's public half \
+             auth_key_file in the config, and put the key's authorized-keys entry \
              (`flexaccess-keys show-auth-key --private-key-file <FILE>`) on the \
              server's authorized_keys_file."
         );
     };
 
-    // Never a secret. An ML-DSA-87 public key is some 3.5 KB of text, so the
-    // log names the key by its fingerprint; the authorized-keys entry itself
-    // comes from `flexaccess-keys show-auth-key`.
+    // Never a secret: the entry a server operator adds for this key.
     log::info!(
-        "Client auth key fingerprint: {}",
-        client_key.public_key().fingerprint()
+        "Client auth key (authorized-keys entry): {}",
+        auth::authorized_key_entry(&client_key.public_key())
     );
     log::info!(
         "Expecting the server key with fingerprint: {}",

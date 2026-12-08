@@ -3,8 +3,9 @@
 //!
 //! The transcript — each side signing its connection's TLS exporter output,
 //! on ML-KEM-1024 sessions only — is the shared [`flexaccess_iroh::auth`] one,
-//! and the key format and files (`mldsa87-sec:` / `mldsa87-pub:` tokens,
-//! `SHA384:` fingerprints, authorized-keys documents) are
+//! and the key format and files (`mldsa87-sec:` / `mldsa87-pub:` tokens, a
+//! public key's SHA-384 as a `mldsa87-sha384:` authorized-keys entry or a
+//! `SHA384:` server fingerprint, authorized-keys documents) are
 //! [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys)'. This
 //! module owns only what makes it ezvpn's: the context, the key-file loaders,
 //! and the authorization decision in the server's handshake
@@ -14,13 +15,15 @@
 //! On every connection the server proves its key first ([`ServerProof`]). The
 //! client checks that proof against the fingerprint it pinned for the server
 //! before it sends anything else, then proves its own key in its
-//! [`VpnHandshake`], which the server must find on its authorized-keys file.
+//! [`VpnHandshake`], whose entry the server must find on its authorized-keys
+//! file.
 //! Each proof is a signature of the connection's own TLS session, so a
 //! captured one proves nothing on any other connection, and neither rests on
 //! iroh's Ed25519 endpoint ids, which only route.
 //!
-//! Generate keys with `flexaccess-keys generate-auth-key`; a key's fingerprint
-//! is `flexaccess-keys show-auth-key --fingerprint`.
+//! Generate keys with `flexaccess-keys generate-auth-key`; a key's
+//! authorized-keys entry is `flexaccess-keys show-auth-key`, its fingerprint
+//! `flexaccess-keys show-auth-key --fingerprint`.
 //!
 //! [`ServerProof`]: crate::tunnel::signaling::ServerProof
 //! [`VpnHandshake`]: crate::tunnel::signaling::VpnHandshake
@@ -32,7 +35,7 @@ use iroh::endpoint::Connection;
 use std::path::Path;
 
 pub use flexaccess_iroh::auth::{AuthorizedKeys, ClientKey, ServerKey};
-pub use flexaccess_iroh::flexaccess_keys::Fingerprint;
+pub use flexaccess_iroh::flexaccess_keys::{AuthorizedKey, Fingerprint};
 
 /// ezvpn's domain-separation context for both proofs, so a proof made for
 /// another FlexAccess application sharing the key format and transcript never
@@ -65,9 +68,9 @@ pub fn sign_client_proof(key: &ClientKey, conn: &Connection) -> Result<String> {
     key.sign_session(AUTH_CONTEXT, conn)
 }
 
-/// Whether `signature` proves `public` on `conn`. Whether `public` is on the
-/// authorized-keys file is the caller's check. `false` on a session that is
-/// not ML-KEM-1024.
+/// Whether `signature` proves `public` on `conn`. Whether `public` has an
+/// entry on the authorized-keys file is the caller's check. `false` on a
+/// session that is not ML-KEM-1024.
 pub fn verify_client_proof(public: &PublicKey, conn: &Connection, signature: &str) -> bool {
     verify_client_session_signature(public, AUTH_CONTEXT, conn, signature)
 }
@@ -97,11 +100,18 @@ pub fn load_server_key_from_file(path: &Path) -> Result<ServerKey> {
     Ok(private.into())
 }
 
-/// Load the server's authorized client public keys (shared authorized-keys
-/// document: one `mldsa87-pub:...` per line, optional trailing comment, `#`
+/// Load the server's authorized client keys (shared authorized-keys document:
+/// one `mldsa87-sha384:...` entry per line, optional trailing comment, `#`
 /// lines and blank lines ignored).
 pub fn load_authorized_keys(path: &Path) -> Result<AuthorizedKeys> {
     flexaccess_keys::load_authorized_keys(path).map_err(anyhow::Error::from)
+}
+
+/// The authorized-keys entry (`mldsa87-sha384:...`, no comment) that admits
+/// `public` on a server: what a client's owner adds to the server's
+/// authorized-keys file, as `flexaccess-keys show-auth-key` prints it.
+pub fn authorized_key_entry(public: &PublicKey) -> String {
+    AuthorizedKey::from(public.fingerprint()).to_string()
 }
 
 /// Keys and loopback connections for tests of the handshake.
@@ -128,7 +138,7 @@ pub(crate) mod test_support {
     pub(crate) fn authorized_keys(keys: &[&ClientKey]) -> AuthorizedKeys {
         let document: String = keys
             .iter()
-            .map(|key| format!("{}\n", key.public_str()))
+            .map(|key| format!("{}\n", authorized_key_entry(&key.public_key())))
             .collect();
         flexaccess_keys::parse_authorized_keys(&document, "test").unwrap()
     }
@@ -284,12 +294,14 @@ mod tests {
 
         assert!(parse_fingerprint("SHA384:abc").is_err());
         assert!(parse_fingerprint(&key.public_str()).is_err());
+        // Nor is the key's authorized-keys entry, which names the same hash.
+        assert!(parse_fingerprint(&authorized_key_entry(&key.public_key())).is_err());
     }
 
     #[test]
     fn shared_key_file_reloads() {
         let private = private_key(7);
-        let contents = private.to_key_file("alice laptop", UNIX_EPOCH).unwrap();
+        let contents = private.to_key_file(UNIX_EPOCH);
         let mut file = NamedTempFile::new().unwrap();
         file.write_all(contents.as_bytes()).unwrap();
         let client = load_client_key_from_file(file.path()).unwrap();
@@ -304,20 +316,38 @@ mod tests {
     }
 
     #[test]
-    fn authorized_keys_file_parses_and_rejects_secrets() {
+    fn authorized_keys_file_parses_and_rejects_other_tokens() {
         let a = client_key(1);
         let b = client_key(2);
+        let a_entry = authorized_key_entry(&a.public_key());
+        assert!(a_entry.starts_with(flexaccess_keys::AUTHORIZED_KEY_PREFIX));
         let mut file = NamedTempFile::new().unwrap();
-        writeln!(file, "# Authorized client keys\n\n{}", a.public_str()).unwrap();
-        writeln!(file, "{} alice laptop", b.public_str()).unwrap();
+        writeln!(file, "# Authorized client keys\n\n{a_entry}").unwrap();
+        writeln!(
+            file,
+            "{} alice laptop",
+            authorized_key_entry(&b.public_key())
+        )
+        .unwrap();
         let keys = load_authorized_keys(file.path()).unwrap();
         assert_eq!(keys.len(), 2);
         assert!(keys.contains(&a.public_key()));
+        assert!(!keys.contains(&client_key(3).public_key()));
         assert_eq!(keys.comment(&b.public_key()), Some("alice laptop"));
 
-        // A secret key pasted into the authorized-keys file is rejected.
-        let mut wrong = NamedTempFile::new().unwrap();
-        writeln!(wrong, "{}", a.secret_str()).unwrap();
-        assert!(load_authorized_keys(wrong.path()).is_err());
+        // A secret key, a whole public key or a server fingerprint pasted into
+        // the authorized-keys file is rejected.
+        for wrong_line in [
+            a.secret_str(),
+            a.public_str(),
+            a.public_key().fingerprint().to_string(),
+        ] {
+            let mut wrong = NamedTempFile::new().unwrap();
+            writeln!(wrong, "{wrong_line}").unwrap();
+            assert!(
+                load_authorized_keys(wrong.path()).is_err(),
+                "{wrong_line:.20}"
+            );
+        }
     }
 }
