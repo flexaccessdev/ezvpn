@@ -660,7 +660,9 @@ files, and the `generate-auth-key` / `show-auth-key` CLI all live there — this
 repo only parses, signs, and verifies). The server keeps its own key in a file
 (`[auth] auth_key_file`) and its authorized clients, one `mldsa87-id:`
 public key ID each, in an ssh-`authorized_keys`-style file
-(`[auth] authorized_clients_file`). A client
+(`[auth] authorized_clients_file`). The file must exist but may hold no
+client, so that a server can be set up before its first one: it then runs,
+warns at startup and refuses every client. A client
 pins the server's key by its fingerprint (`[auth] server_fingerprint`), which
 the server logs at startup.
 

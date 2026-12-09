@@ -1078,13 +1078,20 @@ async fn show_list(role: LockRole, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// Shown when the server has no clients to authorize against — either no
-/// `authorized_clients_file` was configured, or the configured file held none.
-const NO_AUTHORIZED_CLIENTS_HELP: &str = "VPN server requires at least one authorized client.\n\
+/// The server was started with no `authorized_clients_file` configured.
+const NO_AUTHORIZED_CLIENTS_FILE_HELP: &str = "VPN server requires an authorized-clients file.\n\
      Each client generates a keypair with: flexaccess-keys generate-auth-key -o <FILE>\n\
      Put each key's public key ID (one `mldsa87-id:...` per line, from \
      `flexaccess-keys show-auth-key --private-key-file <FILE>`) in a file and set \
      authorized_clients_file in the config.";
+
+/// Logged when the authorized-clients file holds no client.
+const NO_AUTHORIZED_CLIENTS_WARNING: &str = "No authorized clients: every client is refused until one is added and the server \
+     restarted.\n\
+     Each client generates a keypair with: flexaccess-keys generate-auth-key -o <FILE>\n\
+     Add each key's public key ID (one `mldsa87-id:...` per line, from \
+     `flexaccess-keys show-auth-key --private-key-file <FILE>`) to the file \
+     authorized_clients_file names.";
 
 /// Run VPN server.
 async fn run_vpn_server(resolved: ResolvedVpnServerConfig) -> Result<()> {
@@ -1120,19 +1127,21 @@ async fn run_vpn_server(resolved: ResolvedVpnServerConfig) -> Result<()> {
         .transpose()
         .context("Invalid server IPv6 address")?;
 
-    // Load the authorized clients (required for VPN server)
+    // Load the authorized clients (the file is required for VPN server)
     let authorized_clients = match resolved.authorized_clients_file.as_deref() {
         Some(path) => {
             auth::load_authorized_clients(path).context("Failed to load the authorized clients")?
         }
-        None => anyhow::bail!(NO_AUTHORIZED_CLIENTS_HELP),
+        None => anyhow::bail!(NO_AUTHORIZED_CLIENTS_FILE_HELP),
     };
 
+    // A file that holds none is allowed, so a server can be set up before its
+    // first client: it runs and refuses every client until one is authorized.
     if authorized_clients.is_empty() {
-        anyhow::bail!(NO_AUTHORIZED_CLIENTS_HELP);
+        log::warn!("{NO_AUTHORIZED_CLIENTS_WARNING}");
+    } else {
+        log::info!("Loaded {} authorized client(s)", authorized_clients.len());
     }
-
-    log::info!("Loaded {} authorized client(s)", authorized_clients.len());
 
     // Load the server's own authentication key (required): the key it proves
     // to every client, which pins its fingerprint.
