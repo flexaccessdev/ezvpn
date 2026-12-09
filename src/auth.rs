@@ -153,7 +153,6 @@ mod tests {
     use iroh::RelayMode;
     use iroh::endpoint::{Endpoint, presets};
     use std::io::Write;
-    use std::time::UNIX_EPOCH;
     use tempfile::NamedTempFile;
 
     const ALPN: &[u8] = b"ezvpn/test/auth/0";
@@ -342,7 +341,8 @@ mod tests {
     #[test]
     fn shared_key_file_reloads() {
         let private = private_key(7);
-        let contents = private.to_key_file(UNIX_EPOCH);
+        // A key file: the key's public key ID on a line above its private token.
+        let contents = format!("{}\n{}\n", private.public_key().id(), private.to_token());
         let mut file = NamedTempFile::new().unwrap();
         file.write_all(contents.as_bytes()).unwrap();
         let client = load_client_key_from_file(file.path()).unwrap();
