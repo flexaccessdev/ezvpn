@@ -37,7 +37,7 @@ use flexaccess_iroh::flexaccess_keys::{self, PublicKey};
 use iroh::endpoint::Connection;
 use std::path::Path;
 
-pub use flexaccess_iroh::auth::{AuthorizedClients, ClientKey, ServerKey};
+pub use flexaccess_iroh::auth::{AuthError, AuthorizedClients, ClientKey, ServerKey};
 pub use flexaccess_iroh::flexaccess_keys::Fingerprint;
 
 /// ezvpn's domain-separation context for both proofs, so a proof made for
@@ -48,7 +48,7 @@ const AUTH_CONTEXT: &[u8] = b"ezvpn-auth-v1";
 /// The server's proof for `conn`, sent with its public key before anything
 /// else on the connection.
 pub fn sign_server_proof(key: &ServerKey, conn: &Connection) -> Result<String> {
-    key.sign_session(AUTH_CONTEXT, conn)
+    Ok(key.sign_session(AUTH_CONTEXT, conn)?)
 }
 
 /// Whether the server's `public_key` token is the key `pinned` names and
@@ -68,7 +68,7 @@ pub fn verify_server_proof(
 /// The client's proof for `conn`. Send it only once [`verify_server_proof`]
 /// passed.
 pub fn sign_client_proof(key: &ClientKey, conn: &Connection) -> Result<String> {
-    key.sign_session(AUTH_CONTEXT, conn)
+    Ok(key.sign_session(AUTH_CONTEXT, conn)?)
 }
 
 /// Whether `signature` proves `public` on `conn`. Whether `public`'s public
@@ -312,7 +312,7 @@ mod tests {
             error
         };
 
-        refusal(ClientKey::from_secret_str(&bad_secret).unwrap_err());
+        refusal(ClientKey::from_secret_str(&bad_secret).unwrap_err().into());
         let mut key_file = NamedTempFile::new().unwrap();
         writeln!(key_file, "{bad_secret}").unwrap();
         refusal(load_client_key_from_file(key_file.path()).unwrap_err());

@@ -97,7 +97,7 @@ pub fn lock_ignoring_poison<T>(state: &Mutex<T>) -> std::sync::MutexGuard<'_, T>
 pub fn generate_client_key_json() -> Result<String, String> {
     let key = ClientKey::generate().map_err(|e| format!("{e:#}"))?;
     Ok(serde_json::json!({
-        "created": crate::flexaccess_keys::rfc3339_utc(std::time::SystemTime::now()),
+        "created": rfc3339_utc(std::time::SystemTime::now()),
         "public_key_id": crate::auth::public_key_id(&key.public_key()),
         "secret_key": key.secret_str(),
     })
@@ -115,8 +115,8 @@ pub const EZVPN_SECRET_KEY_MALFORMED: c_int = 3;
 
 /// Why [`client_public_key_id`] has no ID for a secret key, with a message
 /// that repeats nothing of the key. The first two say the text is not a key
-/// (flexaccess-keys' `TokenErrorKind`s); the last says nothing about it, so an
-/// app must not drop a stored key over it.
+/// (the key library's `Error::Token`, whose kind says which); the last says
+/// nothing about it, so an app must not drop a stored key over it.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SecretKeyError {
     /// A secret key's shape whose checksum does not match: it was mistyped.
@@ -150,20 +150,59 @@ impl SecretKeyError {
 /// secret key, trimmed first, so an app can display it without persisting it
 /// separately. It is the apps' validator for a pasted key too.
 pub fn client_public_key_id(secret: &str) -> Result<String, SecretKeyError> {
-    use crate::flexaccess_keys::{PrivateKey, TokenErrorKind};
+    use crate::auth::AuthError;
+    use crate::flexaccess_keys::{Error, TokenErrorKind};
 
-    let secret = secret.trim();
-    PrivateKey::check_token(secret).map_err(|refusal| {
-        let message = format!("invalid secret key: {refusal}");
-        match refusal.kind() {
-            TokenErrorKind::Mistyped => SecretKeyError::Mistyped(message),
-            TokenErrorKind::Malformed => SecretKeyError::Malformed(message),
+    match ClientKey::from_secret_str(secret.trim()) {
+        Ok(key) => Ok(crate::auth::public_key_id(&key.public_key())),
+        // The text is not a key, and the key library says how.
+        Err(AuthError::PrivateKey(Error::Token(refusal))) => {
+            let message = format!("invalid secret key: {refusal}");
+            Err(match refusal.kind() {
+                TokenErrorKind::Mistyped => SecretKeyError::Mistyped(message),
+                _ => SecretKeyError::Malformed(message),
+            })
         }
-    })?;
-    // Past the check, parsing fails only if the key library itself does.
-    ClientKey::from_secret_str(secret)
-        .map(|key| crate::auth::public_key_id(&key.public_key()))
-        .map_err(|e| SecretKeyError::Failed(format!("could not read the secret key: {e:#}")))
+        // Anything else is the key library failing on a well-formed key.
+        Err(e) => Err(SecretKeyError::Failed(format!(
+            "could not read the secret key: {e}"
+        ))),
+    }
+}
+
+/// Format a timestamp as an RFC 3339 UTC instant, to the second.
+fn rfc3339_utc(time: std::time::SystemTime) -> String {
+    let seconds = time
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since_epoch| since_epoch.as_secs())
+        .unwrap_or(0);
+    let (year, month, day) = civil_from_days((seconds / 86_400) as i64);
+    let seconds_of_day = seconds % 86_400;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        seconds_of_day / 3600,
+        (seconds_of_day % 3600) / 60,
+        seconds_of_day % 60
+    )
+}
+
+/// The proleptic Gregorian date of a day counted from 1970-01-01.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097) as u64;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * month_index + 2) / 5 + 1) as u32;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    } as u32;
+    let year = year_of_era as i64 + era * 400;
+    (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
 /// What the Android surface's `clientPublicKeyId` hands back for `secret`:
@@ -360,6 +399,16 @@ mod tests {
     use super::*;
     use crate::transport::paths::{ConnPath, CustomRelayStatus};
     use std::ffi::CStr;
+
+    #[test]
+    fn formats_utc_instants() {
+        let at =
+            |seconds| rfc3339_utc(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds));
+        assert_eq!(at(0), "1970-01-01T00:00:00Z");
+        // A leap day, and the last second of a year.
+        assert_eq!(at(1_709_210_096), "2024-02-29T12:34:56Z");
+        assert_eq!(at(1_735_689_599), "2024-12-31T23:59:59Z");
+    }
 
     // Every buffer below is allocated at exactly the length passed, so under
     // Miri a write past it is reported rather than landing in spare capacity.
