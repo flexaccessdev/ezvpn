@@ -656,7 +656,7 @@ The server and every client hold an ML-DSA-87 keypair in the shared
 [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys) format
 (`mldsa87-sec:` / `mldsa87-pub:` tokens, a public key's SHA-384 as a
 `mldsa87-id:` public key ID or a `SHA384:` server fingerprint, key
-files, and the `generate-auth-key` / `show-auth-key` CLI all live there — this
+files, and the client and server key CLI all live there — this
 repo only parses, signs, and verifies). The server keeps its own key in a file
 (`[auth] auth_key_file`) and its authorized clients, one `mldsa87-id:`
 public key ID each, in an ssh-`authorized_keys`-style file

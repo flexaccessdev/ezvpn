@@ -223,7 +223,7 @@ enum ClientAction {
         #[arg(long, conflicts_with = "auth_key_file")]
         auth_key: Option<String>,
 
-        /// Path to the client key file (from `flexaccess-keys generate-auth-key`)
+        /// Path to the client key file (from `flexaccess-keys generate-client-key`)
         #[arg(long)]
         auth_key_file: Option<PathBuf>,
 
@@ -1080,17 +1080,17 @@ async fn show_list(role: LockRole, json: bool) -> Result<()> {
 
 /// The server was started with no `authorized_clients_file` configured.
 const NO_AUTHORIZED_CLIENTS_FILE_HELP: &str = "VPN server requires an authorized-clients file.\n\
-     Each client generates a keypair with: flexaccess-keys generate-auth-key -o <FILE>\n\
+     Each client generates a keypair with: flexaccess-keys generate-client-key -o <FILE>\n\
      Put each key's public key ID (one `mldsa87-id:...` per line, from \
-     `flexaccess-keys show-auth-key --private-key-file <FILE>`) in a file and set \
+     `flexaccess-keys show-client-key --private-key-file <FILE>`) in a file and set \
      authorized_clients_file in the config.";
 
 /// Logged when the authorized-clients file holds no client.
 const NO_AUTHORIZED_CLIENTS_WARNING: &str = "No authorized clients: every client is refused until one is added and the server \
      restarted.\n\
-     Each client generates a keypair with: flexaccess-keys generate-auth-key -o <FILE>\n\
+     Each client generates a keypair with: flexaccess-keys generate-client-key -o <FILE>\n\
      Add each key's public key ID (one `mldsa87-id:...` per line, from \
-     `flexaccess-keys show-auth-key --private-key-file <FILE>`) to the file \
+     `flexaccess-keys show-client-key --private-key-file <FILE>`) to the file \
      authorized_clients_file names.";
 
 /// Run VPN server.
@@ -1150,7 +1150,7 @@ async fn run_vpn_server(resolved: ResolvedVpnServerConfig) -> Result<()> {
             .context("Failed to load the server's authentication key file")?,
         None => anyhow::bail!(
             "VPN server requires its own authentication key.\n\
-             Generate one with: flexaccess-keys generate-auth-key -o <FILE>\n\
+             Generate one with: flexaccess-keys generate-server-key -o <FILE>\n\
              Then add to the config file's [auth] section: auth_key_file = \"<FILE>\""
         ),
     };
@@ -1266,10 +1266,10 @@ async fn run_vpn_client(
     } else {
         anyhow::bail!(
             "VPN client requires an authentication keypair.\n\
-             Generate one with: flexaccess-keys generate-auth-key -o <FILE>\n\
+             Generate one with: flexaccess-keys generate-client-key -o <FILE>\n\
              Then pass --auth-key-file <FILE> (or --auth-key <SECRET>), or set \
              auth_key_file in the config, and add the key's public key ID \
-             (`flexaccess-keys show-auth-key --private-key-file <FILE>`) to the \
+             (`flexaccess-keys show-client-key --private-key-file <FILE>`) to the \
              server's authorized_clients_file."
         );
     };

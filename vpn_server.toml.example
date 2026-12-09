@@ -102,8 +102,8 @@ network = "10.0.0.0/24"
 # The server's own authentication key. Generate it once, and give every client
 # its fingerprint (SHA384:...), which the client sets as its server_fingerprint;
 # the server also logs the fingerprint at startup.
-#   flexaccess-keys generate-auth-key -o vpn-server-auth.key
-#   flexaccess-keys show-auth-key --private-key-file vpn-server-auth.key --fingerprint
+#   flexaccess-keys generate-server-key -o vpn-server-auth.key
+#   flexaccess-keys show-server-key --private-key-file vpn-server-auth.key
 # This is not the iroh identity ([iroh] secret_file), which only locates the
 # server; replacing this key changes the fingerprint every client must pin.
 auth_key_file = "./vpn-server-auth.key"
@@ -112,8 +112,8 @@ auth_key_file = "./vpn-server-auth.key"
 # gives you its public key ID (the `mldsa87-id:` line of the key file);
 # you list the accepted clients' public key IDs here, ssh authorized_keys
 # style. The secret never leaves the client.
-#   flexaccess-keys generate-auth-key -o client.key                  # on the client
-#   flexaccess-keys show-auth-key --private-key-file client.key      # its public key ID
+#   flexaccess-keys generate-client-key -o client.key                  # on the client
+#   flexaccess-keys show-client-key --private-key-file client.key      # its public key ID
 #
 # File format: one client's `mldsa87-id:...` public key ID per line,
 # optional trailing comment naming the client; `#` lines and blank lines are
