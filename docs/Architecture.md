@@ -655,14 +655,21 @@ The protocol version is checked at two different layers. Both checks use the one
 The server and every client hold an ML-DSA-87 keypair in the shared
 [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys) format
 (`mldsa87-sec:` / `mldsa87-pub:` tokens, a public key's SHA-384 as a
-`mldsa87-sha384:` public key ID or a `SHA384:` server fingerprint, key
+`mldsa87-id:` public key ID or a `SHA384:` server fingerprint, key
 files, and the `generate-auth-key` / `show-auth-key` CLI all live there — this
 repo only parses, signs, and verifies). The server keeps its own key in a file
-(`[auth] auth_key_file`) and its authorized clients, one `mldsa87-sha384:`
+(`[auth] auth_key_file`) and its authorized clients, one `mldsa87-id:`
 public key ID each, in an ssh-`authorized_keys`-style file
 (`[auth] authorized_clients_file`). A client
 pins the server's key by its fingerprint (`[auth] server_fingerprint`), which
 the server logs at startup.
+
+A private token and a public key ID each end in a 4-byte checksum, so a
+mistyped one is refused where it is read: the key files and the
+authorized-clients file at startup, `--auth-key`, and in the apps the config's
+`auth_key` and `ezvpn_client_public_key_id` / `clientPublicKeyId`, which
+validate a pasted key. The fingerprint carries none: a mistyped one names no
+key, so the server's proof fails.
 
 The transcript is the shared one in
 [flexaccess-iroh](https://github.com/flexaccessdev/flexaccess-iroh/blob/main/docs/cryptography.md): a proof is an

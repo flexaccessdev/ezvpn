@@ -1082,7 +1082,7 @@ async fn show_list(role: LockRole, json: bool) -> Result<()> {
 /// `authorized_clients_file` was configured, or the configured file held none.
 const NO_AUTHORIZED_CLIENTS_HELP: &str = "VPN server requires at least one authorized client.\n\
      Each client generates a keypair with: flexaccess-keys generate-auth-key -o <FILE>\n\
-     Put each key's public key ID (one `mldsa87-sha384:...` per line, from \
+     Put each key's public key ID (one `mldsa87-id:...` per line, from \
      `flexaccess-keys show-auth-key --private-key-file <FILE>`) in a file and set \
      authorized_clients_file in the config.";
 

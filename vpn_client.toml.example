@@ -54,7 +54,7 @@ role = "vpnclient"
 server_fingerprint = "SHA384:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 # The client's own keypair, which it generates itself. Give the server
-# operator the key's public key ID (`mldsa87-sha384:...`); they add it to the
+# operator the key's public key ID (`mldsa87-id:...`); they add it to the
 # server's authorized_clients_file.
 #   flexaccess-keys generate-auth-key -o client.key
 #   flexaccess-keys show-auth-key --private-key-file client.key   # its public key ID

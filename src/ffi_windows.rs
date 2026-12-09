@@ -238,7 +238,7 @@ pub extern "C" fn ezvpn_protocol_version() -> u16 {
 }
 
 /// Generate a fresh client authentication keypair. Writes
-/// `{"created":"<UTC>","public_key_id":"mldsa87-sha384:...","secret_key":"mldsa87-sec:..."}`
+/// `{"created":"<UTC>","public_key_id":"mldsa87-id:...","secret_key":"mldsa87-sec:..."}`
 /// to `out_buf`. The GUI stores the secret key and shows the public key ID
 /// (never a secret) for the user to add to the server's authorized-clients
 /// file. The document fits in 512 bytes.
@@ -268,9 +268,9 @@ pub unsafe extern "C" fn ezvpn_generate_client_key(out_buf: *mut c_char, out_len
     }
 }
 
-/// Derive the public key ID (`mldsa87-sha384:...`) of a stored secret key, so
+/// Derive the public key ID (`mldsa87-id:...`) of a stored secret key, so
 /// the GUI can display it unmasked without persisting it separately. Writes
-/// the public key ID (79 bytes: give it 128) to `out_buf` on success (returns
+/// the public key ID (81 bytes: give it 128) to `out_buf` on success (returns
 /// 1), or an error message (returns 0) for an invalid secret. A too-small
 /// `out_buf` also returns 0, but then holds the truncated output rather than a
 /// diagnostic.

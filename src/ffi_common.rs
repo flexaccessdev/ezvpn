@@ -88,7 +88,7 @@ pub fn lock_ignoring_poison<T>(state: &Mutex<T>) -> std::sync::MutexGuard<'_, T>
 
 /// Generate a fresh client keypair and render the key document both FFI
 /// surfaces hand back:
-/// `{"created":"<UTC>","public_key_id":"mldsa87-sha384:...","secret_key":"mldsa87-sec:..."}`
+/// `{"created":"<UTC>","public_key_id":"mldsa87-id:...","secret_key":"mldsa87-sec:..."}`
 ///
 /// The document fits in 512 bytes. The only failure is an unavailable system
 /// RNG.
@@ -102,7 +102,7 @@ pub fn generate_client_key_json() -> Result<String, String> {
     .to_string())
 }
 
-/// Derive the public key ID (`mldsa87-sha384:...`, 79 bytes) of a stored
+/// Derive the public key ID (`mldsa87-id:...`, 81 bytes) of a stored
 /// secret key, so an app can display it without persisting it separately.
 pub fn client_public_key_id(secret: &str) -> Result<String, String> {
     ClientKey::from_secret_str(secret.trim())
@@ -169,7 +169,7 @@ pub(crate) mod test_support {
         let doc: serde_json::Value = serde_json::from_str(cstr(&doc)).unwrap();
         let secret = CString::new(doc["secret_key"].as_str().unwrap()).unwrap();
         let id = doc["public_key_id"].as_str().unwrap();
-        assert!(id.starts_with("mldsa87-sha384:"), "{id}");
+        assert!(id.starts_with("mldsa87-id:"), "{id}");
 
         // The 128 bytes the header asks for.
         let mut asked = vec![FILL; 128];
@@ -379,9 +379,10 @@ mod tests {
         // and listing it admits that key on a server.
         let derived = client_public_key_id(secret).unwrap();
         assert_eq!(derived, id);
-        // What the header tells a caller to allocate for the public key ID
-        // alone.
-        assert!(derived.len() < 128, "{} bytes", derived.len());
+        // The length the headers give for the public key ID, inside what
+        // they tell a caller to allocate for it alone.
+        assert!(id.starts_with("mldsa87-id:"), "{id}");
+        assert_eq!(derived.len(), 81);
         let key = ClientKey::from_secret_str(secret).unwrap();
         let clients = crate::flexaccess_keys::parse_authorized_clients(id, "test").unwrap();
         assert!(clients.contains(&key.public_key()));
@@ -397,6 +398,22 @@ mod tests {
             client_public_key_id(&format!("  {secret}\n")).unwrap(),
             doc["public_key_id"].as_str().unwrap()
         );
+    }
+
+    /// A secret key pasted with a mistyped character is refused, which is how
+    /// the apps validate one, in an error that does not repeat it.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn public_key_id_refuses_a_mistyped_secret_key() {
+        let json = generate_client_key_json().unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let secret = doc["secret_key"].as_str().unwrap();
+        let wrong = if secret.ends_with('A') { 'B' } else { 'A' };
+        let mistyped = format!("{}{wrong}", &secret[..secret.len() - 1]);
+        let err = client_public_key_id(&mistyped).unwrap_err();
+        assert!(err.contains("invalid secret key"), "{err}");
+        assert!(err.contains("checksum does not match"), "{err}");
+        assert!(!err.contains(&mistyped), "{err}");
     }
 
     #[test]

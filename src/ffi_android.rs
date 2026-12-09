@@ -269,7 +269,7 @@ pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_generateClientKey<'
 }
 
 /// `clientPublicKeyId(secret: String): String` — the public key ID
-/// (`mldsa87-sha384:…`) of a secret key; throws for one that does not parse,
+/// (`mldsa87-id:…`) of a secret key; throws for one that does not parse,
 /// which makes this the validator for a pasted key too.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_clientPublicKeyId<'caller>(

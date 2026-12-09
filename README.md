@@ -107,7 +107,7 @@ two ways to use it:
   in the shared
   [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys) format:
   a client pins the fingerprint of the server's key, and the server lists its
-  authorized clients by their keys' `mldsa87-sha384:` public key IDs in an
+  authorized clients by their keys' `mldsa87-id:` public key IDs in an
   ssh-`authorized_keys`-style file
 - Optional dual-stack VPN operation with IPv4, IPv6, or both
 - Split tunneling through repeatable `--route` and `--route6`
@@ -153,7 +153,7 @@ flexaccess-keys show-auth-key --private-key-file vpn-server-auth.key --fingerpri
 # client
 flexaccess-keys generate-auth-key -o client.key
 flexaccess-keys show-auth-key --private-key-file client.key
-#   → mldsa87-sha384:…   (add " alice laptop" after it on the server to name the client)
+#   → mldsa87-id:…   (add " alice laptop" after it on the server to name the client)
 ```
 
 ## Documentation

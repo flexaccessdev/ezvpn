@@ -109,18 +109,18 @@ network = "10.0.0.0/24"
 auth_key_file = "./vpn-server-auth.key"
 
 # The clients this server accepts. Each client generates its own keypair and
-# gives you its public key ID (the `mldsa87-sha384:` line of the key file);
+# gives you its public key ID (the `mldsa87-id:` line of the key file);
 # you list the accepted clients' public key IDs here, ssh authorized_keys
 # style. The secret never leaves the client.
 #   flexaccess-keys generate-auth-key -o client.key                  # on the client
 #   flexaccess-keys show-auth-key --private-key-file client.key      # its public key ID
 #
-# File format: one client's `mldsa87-sha384:...` public key ID per line,
+# File format: one client's `mldsa87-id:...` public key ID per line,
 # optional trailing comment naming the client; `#` lines and blank lines are
 # ignored. Example:
 #   # ./authorized_clients
-#   mldsa87-sha384:AAAA...  alice laptop
-#   mldsa87-sha384:BBBB...  build server
+#   mldsa87-id:AAAA...  alice laptop
+#   mldsa87-id:BBBB...  build server
 authorized_clients_file = "./authorized_clients"
 
 # ============================================================================
