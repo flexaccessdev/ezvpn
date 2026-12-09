@@ -668,7 +668,10 @@ A private token and a public key ID each end in a 4-byte checksum, so a
 mistyped one is refused where it is read: the key files and the
 authorized-clients file at startup, `--auth-key`, and in the apps the config's
 `auth_key` and `ezvpn_client_public_key_id` / `clientPublicKeyId`, which
-validate a pasted key. The fingerprint carries none: a mistyped one names no
+validate a pasted key. Those two say which it was, a mistyped key or text that
+is no key, and report the key library failing on a well-formed key as neither:
+an app that re-derives its stored keys' IDs must not take that for a key that
+is not one and drop it. The fingerprint carries none: a mistyped one names no
 key, so the server's proof fails.
 
 The transcript is the shared one in

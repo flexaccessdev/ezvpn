@@ -102,6 +102,7 @@ use tokio::sync::Notify;
 
 use crate::config::VpnClientConfig;
 use crate::control::{ClientEvent, ClientStatusHandle};
+pub use crate::ffi_common::{EZVPN_SECRET_KEY_MALFORMED, EZVPN_SECRET_KEY_MISTYPED};
 use crate::ffi_common::{EventTarget, EzvpnEventCallback, lock_ignoring_poison, write_cstr};
 use crate::transport::endpoint::{
     ENDPOINT_CLOSE_TIMEOUT, PendingCloses, RelayConfig, close_and_finish, close_failed_start,
@@ -269,16 +270,21 @@ pub unsafe extern "C" fn ezvpn_generate_client_key(out_buf: *mut c_char, out_len
 }
 
 /// Derive the public key ID (`mldsa87-id:...`) of a stored secret key, so
-/// the GUI can display it unmasked without persisting it separately. Writes
-/// the public key ID (81 bytes: give it 128) to `out_buf` on success (returns
-/// 1), or an error message (returns 0) for an invalid secret. A too-small
-/// `out_buf` also returns 0, but then holds the truncated output rather than a
-/// diagnostic.
+/// the GUI can display it unmasked without persisting it separately: this is
+/// also the validator for a pasted key. The secret is trimmed first. Returns
+/// - 1 with the public key ID (81 bytes: give it 128) in `out_buf`;
+/// - [`EZVPN_SECRET_KEY_MISTYPED`] or [`EZVPN_SECRET_KEY_MALFORMED`] for text
+///   that is not a key, with a message in `out_buf` that repeats nothing of
+///   it. The return value alone says which, whatever fits in `out_buf`;
+/// - 0 for anything else, none of which says the secret is not a key: a null
+///   `secret_key`, the key library failing on a well-formed key (each with a
+///   message in `out_buf`), or an `out_buf` too small for the ID, which then
+///   holds the truncated ID rather than a diagnostic.
 ///
 /// # Safety
 /// - `secret_key` may be null; otherwise it must point to readable bytes up to
 ///   and including a NUL terminator. Null and non-UTF-8 secrets are reported
-///   as errors, not undefined behavior.
+///   (0 and [`EZVPN_SECRET_KEY_MALFORMED`]), not undefined behavior.
 /// - `out_buf` must point to at least `out_len` writable bytes (may be null only
 ///   if `out_len` is 0).
 #[unsafe(no_mangle)]
@@ -295,7 +301,7 @@ pub unsafe extern "C" fn ezvpn_client_public_key_id(
         Ok(secret) => secret,
         Err(_) => {
             unsafe { write_cstr(out_buf, out_len, "secret_key is not valid UTF-8") };
-            return 0;
+            return EZVPN_SECRET_KEY_MALFORMED;
         }
     };
     match crate::ffi_common::client_public_key_id(secret) {
@@ -306,9 +312,9 @@ pub unsafe extern "C" fn ezvpn_client_public_key_id(
                 0
             }
         }
-        Err(msg) => {
-            unsafe { write_cstr(out_buf, out_len, &msg) };
-            0
+        Err(error) => {
+            unsafe { write_cstr(out_buf, out_len, error.message()) };
+            error.status()
         }
     }
 }

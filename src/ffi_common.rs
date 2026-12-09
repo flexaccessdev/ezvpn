@@ -7,7 +7,9 @@
 //! each and left to drift.
 //!
 //! Errors are returned as ready-to-write messages: every caller does nothing
-//! with them but copy them into the caller's output buffer.
+//! with them but copy them into the caller's output buffer. A secret key
+//! that yields no public key ID also says which kind of failure it was
+//! ([`SecretKeyError`]).
 
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::sync::Mutex;
@@ -102,12 +104,81 @@ pub fn generate_client_key_json() -> Result<String, String> {
     .to_string())
 }
 
+/// `ezvpn_client_public_key_id`'s return value for a secret key that was
+/// mistyped: it has a secret key's shape, and its checksum does not match.
+pub const EZVPN_SECRET_KEY_MISTYPED: c_int = 2;
+
+/// `ezvpn_client_public_key_id`'s return value for text that is not a secret
+/// key: another prefix, characters that are not base64url (or not UTF-8), or
+/// another length.
+pub const EZVPN_SECRET_KEY_MALFORMED: c_int = 3;
+
+/// Why [`client_public_key_id`] has no ID for a secret key, with a message
+/// that repeats nothing of the key. The first two say the text is not a key
+/// (flexaccess-keys' `TokenErrorKind`s); the last says nothing about it, so an
+/// app must not drop a stored key over it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SecretKeyError {
+    /// A secret key's shape whose checksum does not match: it was mistyped.
+    Mistyped(String),
+    /// Not a secret key: another prefix, characters that are not base64url,
+    /// or another length.
+    Malformed(String),
+    /// A well-formed secret key the key library failed to expand.
+    Failed(String),
+}
+
+impl SecretKeyError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Mistyped(message) | Self::Malformed(message) | Self::Failed(message) => message,
+        }
+    }
+
+    /// What `ezvpn_client_public_key_id` returns for it: 0 for a failure that
+    /// says nothing about the key.
+    pub fn status(&self) -> c_int {
+        match self {
+            Self::Mistyped(_) => EZVPN_SECRET_KEY_MISTYPED,
+            Self::Malformed(_) => EZVPN_SECRET_KEY_MALFORMED,
+            Self::Failed(_) => 0,
+        }
+    }
+}
+
 /// Derive the public key ID (`mldsa87-id:...`, 81 bytes) of a stored
-/// secret key, so an app can display it without persisting it separately.
-pub fn client_public_key_id(secret: &str) -> Result<String, String> {
-    ClientKey::from_secret_str(secret.trim())
+/// secret key, trimmed first, so an app can display it without persisting it
+/// separately. It is the apps' validator for a pasted key too.
+pub fn client_public_key_id(secret: &str) -> Result<String, SecretKeyError> {
+    use crate::flexaccess_keys::{PrivateKey, TokenErrorKind};
+
+    let secret = secret.trim();
+    PrivateKey::check_token(secret).map_err(|refusal| {
+        let message = format!("invalid secret key: {refusal}");
+        match refusal.kind() {
+            TokenErrorKind::Mistyped => SecretKeyError::Mistyped(message),
+            TokenErrorKind::Malformed => SecretKeyError::Malformed(message),
+        }
+    })?;
+    // Past the check, parsing fails only if the key library itself does.
+    ClientKey::from_secret_str(secret)
         .map(|key| crate::auth::public_key_id(&key.public_key()))
-        .map_err(|e| format!("invalid secret key: {e:#}"))
+        .map_err(|e| SecretKeyError::Failed(format!("could not read the secret key: {e:#}")))
+}
+
+/// What the Android surface's `clientPublicKeyId` hands back for `secret`:
+/// `{"public_key_id":"mldsa87-id:..."}`, or `{"refused":"mistyped"}` or
+/// `{"refused":"malformed"}` for text that is not a key. The error is the key
+/// library failing on a well-formed key, the one case the JNI throws for.
+#[cfg(any(target_os = "android", test))]
+pub fn client_public_key_id_json(secret: &str) -> Result<String, String> {
+    let document = match client_public_key_id(secret) {
+        Ok(id) => serde_json::json!({ "public_key_id": id }),
+        Err(SecretKeyError::Mistyped(_)) => serde_json::json!({ "refused": "mistyped" }),
+        Err(SecretKeyError::Malformed(_)) => serde_json::json!({ "refused": "malformed" }),
+        Err(SecretKeyError::Failed(message)) => return Err(message),
+    };
+    Ok(document.to_string())
 }
 
 /// Render the connection-path document both FFI surfaces hand back
@@ -194,6 +265,32 @@ pub(crate) mod test_support {
         );
         assert_eq!(cstr(&short), &id[..id.len() - 1]);
 
+        // The same key with a character mistyped: refused as such, whatever
+        // fits in the buffer, in words that repeat nothing of it.
+        let body = secret
+            .to_str()
+            .unwrap()
+            .strip_prefix("mldsa87-sec:")
+            .unwrap();
+        let wrong = if body.starts_with('A') { 'B' } else { 'A' };
+        let mistyped = CString::new(format!("mldsa87-sec:{wrong}{}", &body[1..])).unwrap();
+        for len in [128, 8, 0] {
+            let mut out = vec![FILL; len];
+            let buf = if len == 0 {
+                std::ptr::null_mut()
+            } else {
+                out.as_mut_ptr()
+            };
+            assert_eq!(
+                unsafe { public_key_id(mistyped.as_ptr(), buf, len) },
+                super::EZVPN_SECRET_KEY_MISTYPED
+            );
+            if len == 128 {
+                assert!(cstr(&out).contains("checksum does not match"));
+                assert!(!cstr(&out).contains(&body[1..]));
+            }
+        }
+
         let mut nul_only = vec![FILL; 1];
         assert_eq!(
             unsafe { generate(nul_only.as_mut_ptr(), nul_only.len()) },
@@ -208,7 +305,9 @@ pub(crate) mod test_support {
     }
 
     /// Drive one FFI surface's public-key-ID export through the secrets it
-    /// refuses: none, one that is not UTF-8, and one that is no key. No key is
+    /// has no ID for without reading a key: none (which says nothing about a
+    /// key), and one that is not UTF-8 and one that is no key (malformed), the
+    /// return value saying which whatever fits in the buffer. No key is
     /// made or read, so this runs under Miri too, where each buffer being
     /// allocated at exactly the length passed makes a write past `out_len` (or
     /// a read past the secret's NUL) undefined behavior it reports.
@@ -227,12 +326,12 @@ pub(crate) mod test_support {
         let not_utf8 = [0xffu8 as c_char, 0];
         assert_eq!(
             unsafe { public_key_id(not_utf8.as_ptr(), err.as_mut_ptr(), err.len()) },
-            0
+            super::EZVPN_SECRET_KEY_MALFORMED
         );
         assert_eq!(cstr(&err), "secret_key is not valid UTF-8");
         assert_eq!(
             unsafe { public_key_id(c"not-a-key".as_ptr(), err.as_mut_ptr(), err.len()) },
-            0
+            super::EZVPN_SECRET_KEY_MALFORMED
         );
         assert!(
             cstr(&err).starts_with("invalid secret key"),
@@ -240,16 +339,17 @@ pub(crate) mod test_support {
             cstr(&err)
         );
 
-        // An error message that does not fit is cut, with its NUL inside.
+        // An error message that does not fit is cut, with its NUL inside, and
+        // the return value still says why.
         let mut short = vec![FILL; 8];
         assert_eq!(
             unsafe { public_key_id(c"not-a-key".as_ptr(), short.as_mut_ptr(), short.len()) },
-            0
+            super::EZVPN_SECRET_KEY_MALFORMED
         );
         assert_eq!(cstr(&short), "invalid");
         assert_eq!(
             unsafe { public_key_id(c"not-a-key".as_ptr(), std::ptr::null_mut(), 0) },
-            0
+            super::EZVPN_SECRET_KEY_MALFORMED
         );
     }
 }
@@ -400,30 +500,80 @@ mod tests {
         );
     }
 
-    /// A secret key pasted with a mistyped character is refused, which is how
-    /// the apps validate one, in an error that does not repeat it.
+    /// A secret key that yields no public key ID says whether it was mistyped
+    /// or is no key at all, which is how the apps validate one, in a message
+    /// that repeats nothing of it, on both surfaces' renderings.
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn public_key_id_refuses_a_mistyped_secret_key() {
+    fn a_refused_secret_key_says_whether_it_was_mistyped() {
         let json = generate_client_key_json().unwrap();
         let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
         let secret = doc["secret_key"].as_str().unwrap();
-        let wrong = if secret.ends_with('A') { 'B' } else { 'A' };
-        let mistyped = format!("{}{wrong}", &secret[..secret.len() - 1]);
-        let err = client_public_key_id(&mistyped).unwrap_err();
-        assert!(err.contains("invalid secret key"), "{err}");
-        assert!(err.contains("checksum does not match"), "{err}");
-        assert!(!err.contains(&mistyped), "{err}");
+        let id = doc["public_key_id"].as_str().unwrap();
+        let body = secret.strip_prefix("mldsa87-sec:").unwrap();
+        let mistyped = |at: usize| {
+            let wrong = if body.as_bytes()[at] == b'A' {
+                "B"
+            } else {
+                "A"
+            };
+            format!("mldsa87-sec:{}{wrong}{}", &body[..at], &body[at + 1..])
+        };
+        let refused = |text: &str| {
+            let error = client_public_key_id(text).unwrap_err();
+            let message = error.message();
+            assert!(message.starts_with("invalid secret key: "), "{message}");
+            assert!(!message.contains(body), "{message}");
+            (error.status(), client_public_key_id_json(text).unwrap())
+        };
+
+        assert_eq!(
+            client_public_key_id_json(&format!(" {secret}\n")).unwrap(),
+            serde_json::json!({ "public_key_id": id }).to_string()
+        );
+        for text in [mistyped(0), mistyped(20), mistyped(body.len() - 1)] {
+            let (status, document) = refused(&text);
+            assert_eq!(status, EZVPN_SECRET_KEY_MISTYPED);
+            assert_eq!(document, r#"{"refused":"mistyped"}"#);
+            let message = client_public_key_id(&text).unwrap_err();
+            assert!(
+                message.message().contains("checksum does not match"),
+                "{message:?}"
+            );
+        }
+        for text in [
+            "",
+            "nope",
+            "mldsa87-sec:",
+            body,
+            &format!("ed25519-sec:{body}"),
+            id,
+            // No checksum, four characters too many, not base64url.
+            &format!("mldsa87-sec:{}", "A".repeat(43)),
+            &format!("{secret}AAAA"),
+            &format!("mldsa87-sec:{}", "!".repeat(48)),
+        ] {
+            let (status, document) = refused(text);
+            assert_eq!(status, EZVPN_SECRET_KEY_MALFORMED, "{text}");
+            assert_eq!(document, r#"{"refused":"malformed"}"#, "{text}");
+        }
     }
 
+    /// Text that is no key is malformed without a key being read, so this one
+    /// runs under Miri too.
     #[test]
-    fn public_key_id_rejects_garbage_and_retired_formats() {
+    fn public_key_id_calls_what_is_no_key_malformed() {
         for secret in [
             "not-a-key",
             "ed25519-sec:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         ] {
-            let err = client_public_key_id(secret).unwrap_err();
-            assert!(err.contains("invalid secret key"), "{err}");
+            let error = client_public_key_id(secret).unwrap_err();
+            assert!(matches!(error, SecretKeyError::Malformed(_)), "{error:?}");
+            assert!(error.message().starts_with("invalid secret key: "));
+            assert_eq!(
+                client_public_key_id_json(secret).unwrap(),
+                r#"{"refused":"malformed"}"#
+            );
         }
     }
 }

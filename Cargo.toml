@@ -1,6 +1,6 @@
 [package]
 name = "ezvpn"
-version = "0.0.84"
+version = "0.0.85"
 edition = "2024"
 description = "IP-over-QUIC VPN tunnel via iroh P2P"
 license = "MIT"
@@ -39,7 +39,7 @@ ipnet = { version = "2", features = ["serde"] }
 # `flexaccess_keys` re-export, so ezvpn signs and verifies with exactly the
 # version the transcript does. Key generation is the standalone
 # `flexaccess-keys` CLI.
-flexaccess-iroh = { git = "https://github.com/flexaccessdev/flexaccess-iroh", tag = "v0.2.0", features = ["relay-health"] }
+flexaccess-iroh = { git = "https://github.com/flexaccessdev/flexaccess-iroh", tag = "v0.2.1", features = ["relay-health"] }
 # Redirected to the fork below via `[patch.crates-io]`, which also covers the
 # shared crate's own `iroh` dependency so the graph holds a single `iroh`.
 # iroh's default features, with the aws-lc-rs TLS backend in place of ring (as
