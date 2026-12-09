@@ -131,7 +131,7 @@ pub async fn create_server_endpoint(
     secret: SecretKey,
     closes: &PendingCloses,
 ) -> Result<CreatedEndpoint> {
-    create_endpoint(relay_config, server_builder(relay_config, secret)?, closes).await
+    Ok(create_endpoint(relay_config, server_builder(relay_config, secret)?, closes).await?)
 }
 
 /// Create a client endpoint: ephemeral identity, never published (the client
