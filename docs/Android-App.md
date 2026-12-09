@@ -89,7 +89,7 @@ service polls instead.
 | Kotlin | Purpose |
 |---|---|
 | `init(context)` | once per process, from `Application.onCreate`: logcat logging (tag `ezvpn`) and the JVM/context registration that iroh's Android DNS and interface discovery (`hickory-resolver`, `netwatch`, via `ndk-context`) need — without it the first connect aborts the process |
-| `generateClientKey()` / `clientPublicKeyId(secret)` | the shared FlexAccess ML-DSA-87 key format, never reimplemented in Kotlin: the key document (`created`, `public_key_id`, `secret_key`) and a secret key's `mldsa87-sha384:` public key ID; `clientPublicKeyId` throws for a secret that does not parse |
+| `generateClientKey()` / `clientPublicKeyId(secret)` | the shared FlexAccess ML-DSA-87 key format, never reimplemented in Kotlin: the key document (`created`, `public_key_id`, `secret_key`) and a secret key's `mldsa87-id:` public key ID; `clientPublicKeyId` throws for a secret that does not parse |
 | `connect(configJson)` → handle | connect + handshake (blocks; off the main thread) |
 | `networkConfig(handle)` | the network-config JSON that connect returned |
 | `run(handle, tunFd)` | start the data loop on the `establish()`ed fd (dup'ed before it returns), with the in-place reconnect on |

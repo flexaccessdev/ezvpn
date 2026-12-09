@@ -45,7 +45,7 @@ pub struct ServerAuthConfig {
     /// — there is no inline variant.
     pub auth_key_file: Option<PathBuf>,
     /// File of authorized clients (ssh `authorized_keys` style: one client's
-    /// `mldsa87-sha384:...` public key ID per line, optional trailing comment
+    /// `mldsa87-id:...` public key ID per line, optional trailing comment
     /// naming the client). Always a file — there is no inline variant.
     pub authorized_clients_file: Option<PathBuf>,
 }
@@ -237,7 +237,7 @@ const MISSING_SERVER_AUTH_KEY_FILE: &str = "[auth] 'auth_key_file' is required: 
 /// The server config names no `authorized_clients_file`.
 const MISSING_AUTHORIZED_CLIENTS_FILE: &str = "[auth] 'authorized_clients_file' is required. Each client generates a keypair \
      with: flexaccess-keys generate-auth-key -o <FILE>, then has its \
-     public key ID (one 'mldsa87-sha384:...' per line, from `flexaccess-keys \
+     public key ID (one 'mldsa87-id:...' per line, from `flexaccess-keys \
      show-auth-key --private-key-file <FILE>`) added to that file.";
 
 impl VpnServerConfig {
