@@ -117,7 +117,8 @@ auth_key_file = "./vpn-server-auth.key"
 #
 # File format: one client's `mldsa87-id:...` public key ID per line,
 # optional trailing comment naming the client; `#` lines and blank lines are
-# ignored. Example:
+# ignored. The file must exist; with no client in it the server still starts,
+# and refuses every client until one is added and the server restarted. Example:
 #   # ./authorized_clients
 #   mldsa87-id:AAAA...  alice laptop
 #   mldsa87-id:BBBB...  build server
