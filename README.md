@@ -146,13 +146,13 @@ curl -sSL https://flexaccessdev.github.io/flexaccess-keys/install.sh | bash   # 
 irm https://flexaccessdev.github.io/flexaccess-keys/install.ps1 | iex          # Windows PowerShell
 
 # server
-flexaccess-keys generate-auth-key -o vpn-server-auth.key
-flexaccess-keys show-auth-key --private-key-file vpn-server-auth.key --fingerprint
+flexaccess-keys generate-server-key -o vpn-server-auth.key
+flexaccess-keys show-server-key --private-key-file vpn-server-auth.key
 #   → SHA384:…
 
 # client
-flexaccess-keys generate-auth-key -o client.key
-flexaccess-keys show-auth-key --private-key-file client.key
+flexaccess-keys generate-client-key -o client.key
+flexaccess-keys show-client-key --private-key-file client.key
 #   → mldsa87-id:…   (add " alice laptop" after it on the server to name the client)
 ```
 
@@ -267,8 +267,8 @@ core, the C interface, and build steps, and
   VPN, on a phone as well. See
   [flexaccess.dev/flextunnel](https://flexaccess.dev/flextunnel/).
 - [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys) — the
-  shared FlexAccess authentication key format and its `generate-auth-key` /
-  `show-auth-key` CLI, where the server's and the CLI clients' `ezvpn` keys
+  shared FlexAccess authentication key format and its client and server key
+  CLI, where the server's and the CLI clients' `ezvpn` keys
   are generated. `ezvpn` links against the library only to parse, sign, and
   verify; that repo is authoritative for the token format, fingerprints and
   file parsing rules.
