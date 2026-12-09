@@ -64,15 +64,33 @@ uint16_t ezvpn_protocol_version(void);
 int ezvpn_generate_client_key(char *out_buf, size_t out_len);
 
 /*
+ * ezvpn_client_public_key_id's return values for text that is not a secret
+ * key: one that was mistyped (it has a secret key's shape, and its checksum
+ * does not match), and anything else (another prefix, characters that are not
+ * base64url or not UTF-8, or another length).
+ */
+#define EZVPN_SECRET_KEY_MISTYPED 2
+#define EZVPN_SECRET_KEY_MALFORMED 3
+
+/*
  * Derive the public key ID ("mldsa87-id:...") of a stored secret key, so
- * the app can display it without persisting it separately.
+ * the app can display it without persisting it separately: this is also the
+ * validator for a pasted key. The secret is trimmed first.
  *
- * secret_key : NUL-terminated UTF-8 "mldsa87-sec:..." token.
- * out_buf/out_len : receives the public key ID (81 bytes: give it 128) on
- *   success, or an error message on failure. Always NUL-terminated.
+ * secret_key : NUL-terminated "mldsa87-sec:..." token.
+ * out_buf/out_len : receives the public key ID or a message. Always
+ *   NUL-terminated.
  *
- * Returns 1 on success, 0 on failure (invalid secret, or out_buf too small —
- * in which case out_buf holds truncated output rather than a diagnostic).
+ * Returns
+ *   1  with the public key ID (81 bytes: give it 128) in out_buf;
+ *   EZVPN_SECRET_KEY_MISTYPED or EZVPN_SECRET_KEY_MALFORMED  for text that is
+ *      not a key, with a message in out_buf that repeats nothing of it. The
+ *      return value alone says which, whatever fits in out_buf;
+ *   0  for anything else, none of which says the secret is not a key: a null
+ *      secret_key, the key library failing on a well-formed key (each with a
+ *      message in out_buf), or an out_buf too small for the ID, which then
+ *      holds the truncated ID — no diagnostic text — so retry with a larger
+ *      buffer. Never drop a stored key over a 0.
  */
 int ezvpn_client_public_key_id(const char *secret_key, char *out_buf, size_t out_len);
 
