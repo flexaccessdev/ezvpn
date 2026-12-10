@@ -20,7 +20,7 @@ jobs:
   # The host clippy compiles the Apple-gated modules (src/ffi.rs,
   # src/tunnel/mobile.rs), which Linux CI never type-checks.
   macos:
-    runs-on: macos-latest
+    runs-on: macvm
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -33,7 +33,7 @@ jobs:
   # iOS + macOS xcframework slices (debug profile for speed). Nothing is
   # published; this exists to catch FFI breakage before a release.
   verify-apple-xcframework:
-    runs-on: macos-latest
+    runs-on: macvm
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -50,7 +50,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, abi: arm64-v8a, target: aarch64-linux-android }
+          - { os: macvm, abi: arm64-v8a, target: aarch64-linux-android }
           - { os: ubuntu-latest, abi: x86_64, target: x86_64-linux-android }
     runs-on: ${{ matrix.os }}
     # The NDK is the runner's own: its ANDROID_NDK_ROOT, which cargo-ndk and
@@ -98,7 +98,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macvm, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
