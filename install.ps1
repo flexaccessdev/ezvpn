@@ -64,8 +64,9 @@ function Get-LatestReleaseTag {
     return $release.tag_name
 }
 
-# Fetch the latest prerelease tag
-function Get-LatestPrereleaseTag {
+# Fetch the most recently published release tag that ships the Windows binary,
+# prereleases included.
+function Get-NewestReleaseTag {
     $apiUrl = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=30"
 
     try {
@@ -76,16 +77,21 @@ function Get-LatestPrereleaseTag {
         exit 1
     }
 
-    $latestPrerelease = $releases |
-        Where-Object { $_.prerelease -eq $true } |
+    # GitHub lists releases by the date of their commit, not by when they were
+    # published, so sort by published_at. Releases without the Windows binary
+    # are skipped, so the tag returned can be installed.
+    $binaryName = Get-BinaryName -Arch (Get-Architecture)
+    $newest = @($releases) |
+        Where-Object { $_.published_at -and ($_.assets | Where-Object { $_.name -eq $binaryName }) } |
+        Sort-Object -Property published_at -Descending |
         Select-Object -First 1 -ExpandProperty tag_name
 
-    if (-not $latestPrerelease) {
-        Print-Error "Could not find any prerelease on GitHub"
+    if (-not $newest) {
+        Print-Error "Could not find a release on GitHub that includes $binaryName"
         exit 1
     }
 
-    return $latestPrerelease
+    return $newest
 }
 
 # Fetch full release info (including asset checksums) from GitHub API
@@ -424,7 +430,7 @@ Installs systemwide to %ProgramData%\ezvpn (run from an elevated PowerShell).
 
 Options:
   -DownloadOnly  Download binary to current directory without installing (no elevation needed)
-  -PreRelease    Use latest prerelease instead of latest stable release
+  -PreRelease    Use the newest release, prereleases included
   -h, --help     Show this help message
 
 Arguments:
@@ -436,7 +442,7 @@ Environment variables:
 Examples:
   .\install.ps1                              # Install latest release (run elevated)
   .\install.ps1 20251210172710               # Install specific release
-  .\install.ps1 -PreRelease                  # Install latest prerelease
+  .\install.ps1 -PreRelease                  # Newest release, prereleases included
   .\install.ps1 -DownloadOnly                # Download latest to current directory
   .\install.ps1 -DownloadOnly 20251210172710 # Download specific release
   `$env:RELEASE_TAG='latest'; .\install.ps1  # Use environment variable
@@ -546,8 +552,8 @@ function Main {
     }
     if (-not $tag) {
         if ($PreRelease) {
-            Print-Info "Fetching latest prerelease tag from GitHub..."
-            $tag = Get-LatestPrereleaseTag
+            Print-Info "Fetching newest release tag, prereleases included, from GitHub..."
+            $tag = Get-NewestReleaseTag
         }
         else {
             Print-Info "Fetching latest release tag from GitHub..."
