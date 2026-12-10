@@ -135,6 +135,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
+      - name: Restore the cargo target dir (self-hosted runner, restic)
+        # GitHub's cache is unreliable on a self-hosted runner, and GitHub's
+        # runners cannot reach the LAN restic repository: devtools'
+        # claude/github-runners.md, "Build cache".
+        if: runner.environment == 'self-hosted'
+        run: gha-cargo-cache restore release-macos
       - name: Build
         run: cargo build --release --target aarch64-apple-darwin
       - name: Rename
@@ -144,12 +151,23 @@ jobs:
           name: release-macos-arm64
           path: target/release/ezvpn-macos-arm64
 
+      - name: Save the cargo target dir (self-hosted runner, restic)
+        if: success() && runner.environment == 'self-hosted'
+        run: gha-cargo-cache save release-macos
+
   build-apple:
     needs: setup
     runs-on: ${{ inputs.mac_runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
+      - name: Restore the cargo target dir (self-hosted runner, restic)
+        # GitHub's cache is unreliable on a self-hosted runner, and GitHub's
+        # runners cannot reach the LAN restic repository: devtools'
+        # claude/github-runners.md, "Build cache".
+        if: runner.environment == 'self-hosted'
+        run: gha-cargo-cache restore release-apple
       - name: Build Apple xcframework + header
         # build-apple.sh installs the Apple Rust targets if missing, builds the
         # iOS and macOS slices, and stages libezvpn.xcframework + the C header
@@ -168,6 +186,10 @@ jobs:
           name: release-apple
           path: dist/apple/libezvpn-apple.xcframework.zip
 
+      - name: Save the cargo target dir (self-hosted runner, restic)
+        if: success() && runner.environment == 'self-hosted'
+        run: gha-cargo-cache save release-apple
+
   # libezvpn.so, each ABI on a runner with its own CPU (build-android.sh
   # builds no other). package-android merges the halves into one zip.
   build-android:
@@ -181,8 +203,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           key: android-${{ matrix.abi }}
+      - name: Restore the cargo target dir (self-hosted runner, restic)
+        # GitHub's cache is unreliable on a self-hosted runner, and GitHub's
+        # runners cannot reach the LAN restic repository: devtools'
+        # claude/github-runners.md, "Build cache".
+        if: runner.environment == 'self-hosted'
+        run: gha-cargo-cache restore release-android-${{ matrix.abi }}
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
       # The runner's NDK (its ANDROID_NDK_ROOT); build-android.sh adds the
@@ -193,6 +222,10 @@ jobs:
         with:
           name: android-jnilibs-${{ matrix.abi }}
           path: dist/android/jniLibs
+
+      - name: Save the cargo target dir (self-hosted runner, restic)
+        if: success() && runner.environment == 'self-hosted'
+        run: gha-cargo-cache save release-android-${{ matrix.abi }}
 
   # One jniLibs tree for every ABI: the release asset the Android app
   # (../ezvpn-android) pins and downloads.
