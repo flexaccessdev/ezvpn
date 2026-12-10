@@ -49,10 +49,10 @@ use std::os::windows::process::CommandExt as _;
 
 /// `CREATE_NO_WINDOW` process-creation flag.
 ///
-/// The tunnel runs in-process inside the WinUI GUI app, which has no console.
-/// Spawning a console subprocess (`netsh`, for the TUN's IPv6 address) from a
-/// windowed process otherwise flashes a transient console window on screen.
-/// This flag suppresses that window.
+/// Through `ezvpn.dll` the tunnel runs in a host with no console (the
+/// `ezvpn-windows` service). Spawning a console subprocess (`netsh`, for the
+/// TUN's IPv6 address) from such a process otherwise creates a transient
+/// console window. This flag suppresses that window.
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 

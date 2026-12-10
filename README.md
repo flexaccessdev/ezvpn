@@ -27,9 +27,10 @@ The user guides live on [flexaccess.dev](https://flexaccess.dev/ezvpn/); see
 > [Upgrade both ends together](https://flexaccess.dev/ezvpn/server#upgrades).
 
 > [!NOTE]
-> The CLI and Windows app require root or Administrator privileges to create
-> TUN devices and routes. The macOS, iOS, and Android apps use the operating
-> system's VPN permissions.
+> The CLI requires root or Administrator privileges to create TUN devices and
+> routes. The Windows app runs as the user: the `EzvpnService` Windows service
+> its installer registers holds that privilege and runs the tunnel. The macOS,
+> iOS, and Android apps use the operating system's VPN permissions.
 
 ## Project Scope
 
@@ -252,7 +253,10 @@ signing). The Rust core builds into `ezvpn.dll` here (`./build-windows.ps1`,
 released as `ezvpn-windows.dll.zip`), which the .NET app P/Invokes.
 Unlike the Apple extension (which is handed a `utun` fd), the Windows FFI
 wraps the desktop `VpnClient`, which creates the wintun adapter and routes
-itself, so it runs elevated and needs `wintun.dll` alongside `ezvpn.dll`.
+itself and so needs Administrator, plus `wintun.dll` alongside `ezvpn.dll`.
+The app is therefore split in two: the unelevated WinUI app keeps the profiles
+and keys, and asks the `EzvpnService` Windows service (LocalSystem), which
+hosts `ezvpn.dll`, to start and stop the tunnel over a named pipe.
 
 See [`docs/Windows-App.md`](docs/Windows-App.md) for scope, how it reuses the
 core, the C interface, and build steps, and

@@ -488,7 +488,7 @@ pub(crate) fn connect_inner(json: &str) -> Result<(EzvpnHandle, String), String>
 
     let session = runtime
         .block_on(MobileSession::connect(ios_config))
-        .map_err(|e| format!("connect failed: {e}"))?;
+        .map_err(|e| e.to_string())?;
 
     let net = session
         .network_config()

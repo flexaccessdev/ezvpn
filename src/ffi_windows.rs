@@ -1,4 +1,5 @@
-//! C FFI surface for the native Windows GUI client (`ezvpn-windows`).
+//! C FFI surface for the native Windows client (`ezvpn-windows`, whose service
+//! hosts the DLL).
 //!
 //! Unlike the Apple FFI ([`crate::ffi`]), which is *fd-based* — the OS
 //! (`NEPacketTunnelProvider`) creates the `utun` device and hands Rust a file
@@ -35,8 +36,9 @@
 //! rather than crossing into .NET).
 //!
 //! The tunnel creates the wintun adapter and edits the routing table, so the
-//! host process must run **elevated** (Administrator), and `wintun.dll` must sit
-//! next to `ezvpn.dll` or on `PATH`.
+//! host process must run **elevated** (in `ezvpn-windows` that is its
+//! LocalSystem `EzvpnService`, not the unelevated GUI), and `wintun.dll` must
+//! sit next to `ezvpn.dll` or on `PATH`.
 //!
 //! ## Config JSON (input to `ezvpn_start`)
 //!
