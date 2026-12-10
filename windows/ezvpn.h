@@ -1,5 +1,5 @@
 /*
- * ezvpn.h — C interface to ezvpn.dll for the native Windows GUI (ezvpn-windows).
+ * ezvpn.h — C interface to ezvpn.dll for the native Windows client (ezvpn-windows).
  *
  * Build the DLL with build-windows.ps1 (produces dist/windows/ezvpn.dll and a
  * copy of this header). The .NET app P/Invokes these symbols; this header is the
@@ -8,7 +8,7 @@
  * Unlike the Apple FFI (ios/ezvpn.h), which hands Rust an OS-created utun fd,
  * this DLL wraps the desktop VpnClient: it creates and owns the wintun adapter
  * and the routing table itself. The host process must therefore run ELEVATED
- * (Administrator), and wintun.dll (from https://www.wintun.net/) must sit next
+ * (in ezvpn-windows, its LocalSystem EzvpnService), and wintun.dll (from https://www.wintun.net/) must sit next
  * to ezvpn.dll or on PATH.
  *
  * Lifecycle:

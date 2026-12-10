@@ -7,8 +7,10 @@ repo. Like the Apple client, the Windows client is split across two repositories
   `cdylib`) plus a small C FFI (`src/ffi_windows.rs`, header `windows/ezvpn.h`).
   This is where the Windows FFI Rust code and build script live.
 - **[`ezvpn-windows`](https://github.com/flexaccessdev/ezvpn-windows)** — the .NET
-  solution: a **WinUI 3** app that P/Invokes `ezvpn.dll`. Build/run/install
-  instructions live in that repo's README.
+  solution: an unelevated **WinUI 3** app and the `EzvpnService` Windows
+  service that hosts `ezvpn.dll` (P/Invoked) and runs the tunnel. Build/run/install
+  instructions, and what the service will do and for whom, live in that repo's
+  README.
 
 The app is distributed as an unsigned x64 MSI.
 
@@ -38,7 +40,7 @@ Always out of scope (never part of this project):
 The data plane is the **same** portable code the desktop CLI uses. The key
 difference from the Apple app is **who owns the TUN device**:
 
-| Concern | Apple app extension | Windows GUI (`ezvpn.dll`) |
+| Concern | Apple app extension | Windows service (`ezvpn.dll`) |
 |---|---|---|
 | TUN device | created by the OS; `ezvpn` wraps the handed-over `utun` fd (`TunDevice::from_raw_fd`) | created by `ezvpn` itself (wintun via `TunDevice::create`) |
 | FFI shape | fd-based: `ezvpn_connect` → `ezvpn_run(utun_fd)` → `ezvpn_stop` | `VpnClient`-based: `ezvpn_start` → `ezvpn_status` → `ezvpn_stop` |
@@ -52,7 +54,8 @@ a ready TUN fd. So the Windows FFI wraps the desktop
 adapter, installs routes, auto-reconnects, and publishes a status snapshot on
 Windows — instead of the slim fd-driven `MobileSession`. That also means the FFI is
 a *start / status / stop* shape rather than *connect / run(fd) / stop*, and the
-GUI reads status **in-process** rather than over the named-pipe control endpoint.
+service reads status **in-process** rather than over the desktop client's
+named-pipe control endpoint.
 
 Key source in this repo:
 
@@ -93,22 +96,25 @@ The app drives the tunnel with these calls (full signatures and JSON shapes in
    teardown to finish, and free the handle.
 
 ```
-Ezvpn.App (WinUI 3, elevated)
-  create/edit profiles ──▶ ezvpn_start(json, on_event) ──▶ ezvpn.dll
-  state changes       ◀── on_event(CONNECTED | RECONNECTING | ENDED)
-  poll status         ──▶ ezvpn_status()          (iroh connect + handshake
-  "Connection path…"  ──▶ ezvpn_conn_path()         + wintun + routes + reconnect)
-  disconnect          ──▶ ezvpn_stop()
+Ezvpn.App (WinUI 3, as the user)          Ezvpn.Service (LocalSystem)
+  profiles + keys ── start(config) ──▶      ezvpn_start(json, on_event) ──▶ ezvpn.dll
+  state changes   ◀── events ──────────     on_event(CONNECTED | RECONNECTING | ENDED)
+  poll (1 s)      ── status ───────────▶    ezvpn_status()       (iroh connect + handshake
+  on demand       ── conn_path ────────▶    ezvpn_conn_path()     + wintun + routes + reconnect)
+  disconnect/quit ── stop / pipe closes ▶   ezvpn_stop()
 ```
 
-The whole tunnel runs **in-process** in the elevated GUI — there is no Windows
-Service and no IPC.
+The tunnel runs **in-process** in the service; the app talks to the service
+over a named pipe (`\\.\pipe\ProtectedPrefix\Administrators\ezvpn\service`),
+whose protocol is `ezvpn-windows`' own. This repo's FFI knows nothing of it:
+its caller is the service.
 
 ## Prerequisites & privileges
 
-- Runs **elevated** (Administrator): creating the wintun adapter and editing the
-  routing table require it. The `ezvpn-windows` app ships an
-  `app.manifest` with `requestedExecutionLevel = requireAdministrator`.
+- The process that loads `ezvpn.dll` must run **elevated**: creating the wintun
+  adapter and editing the routing table require it. In `ezvpn-windows` that is
+  the `EzvpnService` service (LocalSystem), which the MSI registers; the app
+  itself is `asInvoker` and never elevated.
 - **`wintun.dll`** (from [wintun.net](https://www.wintun.net/), the official
   WireGuard project) must sit next to `ezvpn.dll` or on `PATH`. The
   `ezvpn-windows` MSI bundles it.
