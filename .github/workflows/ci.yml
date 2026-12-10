@@ -2,6 +2,14 @@ name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      mac_runner:
+        description: "Runner for the macOS jobs: the self-hosted macvm runners, or GitHub's macos-latest when they are down or for a run from a branch other than main"
+        type: choice
+        options:
+          - macvm
+          - macos-latest
+        default: macvm
 
 env:
   CARGO_TERM_COLOR: always
@@ -20,7 +28,7 @@ jobs:
   # The host clippy compiles the Apple-gated modules (src/ffi.rs,
   # src/tunnel/mobile.rs), which Linux CI never type-checks.
   macos:
-    runs-on: macvm
+    runs-on: ${{ inputs.mac_runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -33,7 +41,7 @@ jobs:
   # iOS + macOS xcframework slices (debug profile for speed). Nothing is
   # published; this exists to catch FFI breakage before a release.
   verify-apple-xcframework:
-    runs-on: macvm
+    runs-on: ${{ inputs.mac_runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -50,7 +58,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macvm, abi: arm64-v8a, target: aarch64-linux-android }
+          - { os: "${{ inputs.mac_runner }}", abi: arm64-v8a, target: aarch64-linux-android }
           - { os: ubuntu-latest, abi: x86_64, target: x86_64-linux-android }
     runs-on: ${{ matrix.os }}
     # The NDK is the runner's own: its ANDROID_NDK_ROOT, which cargo-ndk and
@@ -98,7 +106,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macvm, windows-latest]
+        os: [ubuntu-latest, "${{ inputs.mac_runner }}", windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
