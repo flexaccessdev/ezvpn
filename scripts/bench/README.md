@@ -54,6 +54,10 @@ scripts/bench/columns.sh mac-host v0.0.75 v0.0.76 3
 uv run --python 3.13 scripts/bench/sum.py v0.0.75 v0.0.76 mac-host
 ```
 
+Give the same label twice to measure one version alone, with the no-tunnel and Tailscale rows beside it:
+a quick check of a version against the numbers already in the doc, when nothing in it changes how a packet
+is carried.
+
 Run the Linux and client columns one after the other, not together: both use the same server. Progress is
 in `<column>.log`, one JSON line per run in `<column>.jsonl`. A run whose path was not direct to the server,
 before and after, is discarded and taken again.
