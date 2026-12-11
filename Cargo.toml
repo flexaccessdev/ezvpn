@@ -135,8 +135,9 @@ panic = "abort"
 # its relay path. A relay-only tunnel therefore loses that packet rather than
 # waiting for a slot, as it loses one the relay connection's own queue, behind
 # this one, cannot take (iroh's relay actor drops it there, with or without
-# the fork); the inner flows recover either as loss. Also wraps the noq fork's
-# `try_send_many_datagrams`.
+# the fork). Either is a lost inner packet, which the tunnel does not resend:
+# inner TCP retransmits it, inner UDP only if the application retries. Also
+# wraps the noq fork's `try_send_many_datagrams`.
 iroh = { git = "https://github.com/flexaccessdev/iroh.git", branch = "ezvpn-1.7.0" }
 # Forked from noq v1.7.0. Stamps each received batch as it is read rather than
 # once per endpoint-driver poll, and makes BBRv3 skip a non-positive RTT

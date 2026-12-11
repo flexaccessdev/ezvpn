@@ -70,7 +70,9 @@ What it deliberately is not:
   [Relays of your own](https://github.com/flexaccessdev/flexaccess-iroh/blob/main/docs/self-hosting.md)
   need not, yet even through one with no limit a packet the relay connection
   cannot take at once is dropped rather than queued, so that a slow relay never
-  holds up a direct path; the flows inside the tunnel recover it as loss.
+  holds up a direct path. The tunnel does not send it again: TCP inside the
+  tunnel retransmits, and a UDP application gets it back only if it retries
+  itself.
   `ezvpn client status` shows the path in use (`Direct ... (selected)` or
   `Relay ... (selected)`).
 - **Not a firewall, NAT, or DNS manager.** The server and desktop client do one
