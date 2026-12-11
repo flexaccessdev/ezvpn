@@ -2,7 +2,8 @@
 """full.py COLUMN A B [ROUNDS] [FIRST]: benchmark rounds for one column of docs/Benchmarks.md.
 
 COLUMN is linux-default, linux-offload, mac, mac-host or win; A and B are the labels of the two staged ezvpn
-binaries (ezvpn-A, ezvpn-B). Rows are taken in turn, round after round: no tunnel, Tailscale (not on
+binaries (ezvpn-A, ezvpn-B), or the same label twice to measure one version alone. Rows are taken in turn,
+round after round: no tunnel, Tailscale (not on
 Windows or the host Mac), then the two ezvpn versions in an order that alternates by round. Each row is four runs: one
 flow down and up, four flows down and up. Server and client are restarted for every ezvpn run.
 One JSON line per run goes to results/<COLUMN>.jsonl in the work directory.
@@ -15,7 +16,7 @@ from rig import RIG, RIG_DIR, WORK, LINUX_DIR as D
 
 B = os.path.dirname(os.path.abspath(__file__))
 SECS = 6
-col, VERSIONS = sys.argv[1], sys.argv[2:4]
+col, VERSIONS = sys.argv[1], list(dict.fromkeys(sys.argv[2:4]))  # A given twice is one version alone
 rounds = int(sys.argv[4]) if len(sys.argv) > 4 else 10
 first = int(sys.argv[5]) if len(sys.argv) > 5 else 1
 OUT = f"{WORK}/results/{col}.jsonl"
