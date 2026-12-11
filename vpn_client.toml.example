@@ -134,9 +134,11 @@ server_node_id = "changeme"
 # fails. Every relay is probed at startup; startup fails only when none comes
 # online, and a relay that does not is named in a warning and taken out for
 # this session.
-# The probe speaks TLS 1.3 with an AES-GCM suite and X25519 or ML-KEM-1024 key
-# exchange, so an HTTPS relay, or the proxy or CDN in front of it, must offer
-# those or it fails the probe:
+# The probe speaks TLS 1.3 with an AES-GCM suite and a post-quantum key
+# exchange, ML-KEM-1024 or the hybrid X25519MLKEM768, and no classical one. A
+# relay reached over TLS must offer those or it fails the probe: iroh-relay
+# serving its own TLS does since 1.7.0 and Cloudflare's edge does by default,
+# and any other proxy or CDN in front of a relay needs one of the two:
 # https://github.com/flexaccessdev/flexaccess-iroh/blob/main/docs/cryptography.md#tls-requirements-for-https-relays
 # relay_urls = ["https://relay.example.com"]
 #

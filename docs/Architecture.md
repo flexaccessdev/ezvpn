@@ -578,7 +578,8 @@ recorded today stays confidential, and authentication unforgeable, against a
 future quantum computer, as far as those algorithms hold: they resist the
 attacks known today, which is not a proof that none will be found. The cryptography is the shared layer's:
 [flexaccess-iroh's cryptography notes](https://github.com/flexaccessdev/flexaccess-iroh/blob/main/docs/cryptography.md) list what is and is not
-post-quantum (relay TLS and iroh's Ed25519 endpoint ids are not).
+post-quantum (an endpoint's TLS to its relays is, with no classical key
+exchange to fall back to; iroh's Ed25519 endpoint ids are not).
 Relays and discovery services may still see metadata such as participating
 endpoints, timing, volume, and relay use when they are involved.
 
