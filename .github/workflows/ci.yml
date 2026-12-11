@@ -101,8 +101,10 @@ jobs:
           - { os: "${{ inputs.mac_runner }}", abi: arm64-v8a, target: aarch64-linux-android }
           - { os: ubuntu-latest, abi: x86_64, target: x86_64-linux-android }
     runs-on: ${{ matrix.os }}
-    # The NDK is the runner's own: its ANDROID_NDK_ROOT, which cargo-ndk and
-    # build-android.sh both read.
+    # The NDK is the runner's own. GitHub's runners name it in ANDROID_NDK_ROOT,
+    # which cargo-ndk and build-android.sh both read; a self-hosted Mac has
+    # Homebrew's and names none, so the Clippy step names it for cargo-ndk, as
+    # build-android.sh does for itself.
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -120,7 +122,11 @@ jobs:
           cargo install cargo-ndk --locked
           rustup target add ${{ matrix.target }}
       - name: Clippy
-        run: cargo ndk -t ${{ matrix.abi }} --platform 34 clippy --lib -- -D warnings
+        run: |
+          if [ -z "${ANDROID_NDK_HOME:-}" ] && [ -z "${ANDROID_NDK_ROOT:-}" ] && [ -d /opt/homebrew/share/android-ndk ]; then
+            export ANDROID_NDK_HOME=/opt/homebrew/share/android-ndk
+          fi
+          cargo ndk -t ${{ matrix.abi }} --platform 34 clippy --lib -- -D warnings
       - name: Build (debug)
         run: ./build-android.sh debug
 
