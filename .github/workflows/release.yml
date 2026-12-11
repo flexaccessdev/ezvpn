@@ -155,6 +155,15 @@ jobs:
         if: success() && runner.environment == 'self-hosted'
         run: gha-cargo-cache save release-macos
 
+      - name: Empty the workspace (self-hosted runner)
+        # A self-hosted runner keeps the workspace after the job; the target dir
+        # is in the cache. devtools' claude/github-runners.md, "Cleanup and
+        # concurrent jobs".
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} + ||
+            echo "::warning::could not empty the workspace"
+
   build-apple:
     needs: setup
     runs-on: ${{ inputs.mac_runner }}
@@ -189,6 +198,15 @@ jobs:
       - name: Save the cargo target dir (self-hosted runner, restic)
         if: success() && runner.environment == 'self-hosted'
         run: gha-cargo-cache save release-apple
+
+      - name: Empty the workspace (self-hosted runner)
+        # A self-hosted runner keeps the workspace after the job; the target dir
+        # is in the cache. devtools' claude/github-runners.md, "Cleanup and
+        # concurrent jobs".
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} + ||
+            echo "::warning::could not empty the workspace"
 
   # libezvpn.so, each ABI on a runner with its own CPU (build-android.sh
   # builds no other). package-android merges the halves into one zip.
@@ -226,6 +244,15 @@ jobs:
       - name: Save the cargo target dir (self-hosted runner, restic)
         if: success() && runner.environment == 'self-hosted'
         run: gha-cargo-cache save release-android-${{ matrix.abi }}
+
+      - name: Empty the workspace (self-hosted runner)
+        # A self-hosted runner keeps the workspace after the job; the target dir
+        # is in the cache. devtools' claude/github-runners.md, "Cleanup and
+        # concurrent jobs".
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} + ||
+            echo "::warning::could not empty the workspace"
 
   # One jniLibs tree for every ABI: the release asset the Android app
   # (../ezvpn-android) pins and downloads.
