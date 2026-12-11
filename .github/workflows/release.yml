@@ -22,7 +22,7 @@ jobs:
       release_title: ${{ steps.tag.outputs.release_title }}
       is_prerelease: ${{ steps.tag.outputs.is_prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Generate Tag
         id: tag
@@ -98,7 +98,7 @@ jobs:
     # Ubuntu 20.04 and anything newer; a runner's own glibc is far newer.
     container: quay.io/pypa/${{ matrix.image }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust
         run: |
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --target ${{ matrix.target }}
@@ -124,7 +124,7 @@ jobs:
           fi
       - name: Rename
         run: mv target/${{ matrix.target }}/release/ezvpn target/release/ezvpn-${{ matrix.suffix }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.suffix }}
           path: target/release/ezvpn-${{ matrix.suffix }}
@@ -133,7 +133,7 @@ jobs:
     needs: setup
     runs-on: ${{ inputs.mac_runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
       - name: Restore the cargo target dir (self-hosted runner, restic)
@@ -146,7 +146,7 @@ jobs:
         run: cargo build --release --target aarch64-apple-darwin
       - name: Rename
         run: mv target/aarch64-apple-darwin/release/ezvpn target/release/ezvpn-macos-arm64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-macos-arm64
           path: target/release/ezvpn-macos-arm64
@@ -159,7 +159,7 @@ jobs:
     needs: setup
     runs-on: ${{ inputs.mac_runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
       - name: Restore the cargo target dir (self-hosted runner, restic)
@@ -181,7 +181,7 @@ jobs:
         run: |
           cd dist/apple
           zip -r libezvpn-apple.xcframework.zip libezvpn.xcframework ezvpn.h
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-apple
           path: dist/apple/libezvpn-apple.xcframework.zip
@@ -201,7 +201,7 @@ jobs:
           - { os: ubuntu-latest, abi: x86_64 }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
         with:
@@ -218,7 +218,7 @@ jobs:
       # Rust target itself.
       - name: Build libezvpn.so
         run: ./build-android.sh release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android-jnilibs-${{ matrix.abi }}
           path: dist/android/jniLibs
@@ -233,7 +233,7 @@ jobs:
     needs: build-android
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: android-jnilibs-*
           path: jniLibs
@@ -244,7 +244,7 @@ jobs:
           test -f jniLibs/arm64-v8a/libezvpn.so
           test -f jniLibs/x86_64/libezvpn.so
           zip -r libezvpn-android.zip jniLibs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-android
           path: libezvpn-android.zip
@@ -253,13 +253,13 @@ jobs:
     needs: setup
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --release --bin ezvpn --target x86_64-pc-windows-msvc
       - name: Rename
         run: move target\x86_64-pc-windows-msvc\release\ezvpn.exe target\release\ezvpn-windows-amd64.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-windows-amd64
           path: target/release/ezvpn-windows-amd64.exe
@@ -268,7 +268,7 @@ jobs:
     needs: setup
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - name: Build ezvpn.dll + header
         # Mirrors build-apple: build-windows.ps1 builds the C-ABI cdylib into
@@ -282,7 +282,7 @@ jobs:
       - name: Package ezvpn.dll + header
         shell: pwsh
         run: Compress-Archive -Path dist/windows/ezvpn.dll, dist/windows/ezvpn.h -DestinationPath dist/windows/ezvpn-windows.dll.zip -Force
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-windows-lib
           path: dist/windows/ezvpn-windows.dll.zip
@@ -291,7 +291,7 @@ jobs:
     needs: [setup, build-linux, build-macos, build-apple, package-android, build-windows, build-windows-lib]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: artifacts
