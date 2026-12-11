@@ -62,6 +62,17 @@ What it deliberately is not:
 - **Not an anonymity network.** With the default iroh relay/discovery
   infrastructure, relay operators can observe connection metadata. The VPN
   payload stays end-to-end encrypted over QUIC/TLS 1.3.
+- **Not tuned for a tunnel that stays on a relay.** The direct path comes
+  first: it is the one `ezvpn` is built and measured for, and a relay is the
+  last resort, for the few networks that leave no direct path (some
+  carrier-grade NATs, UDP blocked outright). A relayed tunnel works, as best
+  effort. The public default relays limit the rate of what they carry.
+  [Relays of your own](https://github.com/flexaccessdev/flexaccess-iroh/blob/main/docs/self-hosting.md)
+  need not, yet even through one with no limit a packet the relay connection
+  cannot take at once is dropped rather than queued, so that a slow relay never
+  holds up a direct path; the flows inside the tunnel recover it as loss.
+  `ezvpn client status` shows the path in use (`Direct ... (selected)` or
+  `Relay ... (selected)`).
 - **Not a firewall, NAT, or DNS manager.** The server and desktop client do one
   thing, tunneling; forwarding/NAT, firewall, and DNS stay with the OS. The
   mobile apps are the deliberate exception: iOS applies split DNS in-app

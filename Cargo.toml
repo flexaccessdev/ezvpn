@@ -129,11 +129,14 @@ panic = "abort"
 [patch.crates-io]
 # Forked from iroh v1.7.0. Passes a full UDP socket's backpressure on to noq,
 # which keeps the transmit and retries it, where upstream discards it and
-# reports it sent. A transmit a relay cannot take is still discarded, as
-# upstream: a relay's send queue is shared by the endpoint's connections and
-# drains at the pace of the relay's TCP connection, so waiting on it would hold
-# a connection's direct-path packets behind one for its relay path. Also wraps
-# the noq fork's `try_send_many_datagrams`.
+# reports it sent. A transmit the relay send queue cannot take is still
+# discarded, as upstream: the queue is shared by the endpoint's connections, so
+# waiting on it would hold a connection's direct-path packets behind one for
+# its relay path. A relay-only tunnel therefore loses that packet rather than
+# waiting for a slot, as it loses one the relay connection's own queue, behind
+# this one, cannot take (iroh's relay actor drops it there, with or without
+# the fork); the inner flows recover either as loss. Also wraps the noq fork's
+# `try_send_many_datagrams`.
 iroh = { git = "https://github.com/flexaccessdev/iroh.git", branch = "ezvpn-1.7.0" }
 # Forked from noq v1.7.0. Stamps each received batch as it is read rather than
 # once per endpoint-driver poll, and makes BBRv3 skip a non-positive RTT
