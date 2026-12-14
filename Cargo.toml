@@ -29,9 +29,9 @@ etherparse = "0.21"
 futures = "0.3"
 ipnet = { version = "2", features = ["serde"] }
 # Shared iroh transport layer (RelayConfig + per-relay probe, endpoint
-# build/rebuild, home-relay watchdog, the ML-KEM-1024 TLS provider and the
-# mutual, session-bound ML-DSA-87 auth transcript). No `mdns` feature: ezvpn
-# runs no local-network discovery. `relay-health` is the custom-relay
+# build and close, the server home-relay failover, the ML-KEM-1024 TLS provider
+# and the mutual, session-bound ML-DSA-87 auth transcript). No `mdns`
+# feature: ezvpn runs no local-network discovery. `relay-health` is the custom-relay
 # `/healthz` check the status views show (see `transport::paths`). The shared
 # FlexAccess auth key format (`mldsa87-sec:` / `mldsa87-pub:` tokens,
 # `mldsa87-id:` public key IDs and `SHA384:` server fingerprints,
