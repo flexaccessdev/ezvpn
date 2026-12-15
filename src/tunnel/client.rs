@@ -384,13 +384,13 @@ impl VpnClient {
 
         // Refuse to start when a configured split-tunnel route overlaps a
         // network this host is currently on (iOS parity; see
-        // docs/Desktop-Overlap-and-Network-Change-Plan.md §1). Runs before
-        // any TUN/route setup so every reconnect attempt is guarded with
-        // nothing to unwind, and after the handshake so only families the
-        // server actually assigned are checked — a route for an unassigned
-        // family is never installed (see `will_add_routes` below). Default
-        // routes and their /1 halves are exempt: full tunnel is supported
-        // on desktop.
+        // "Split-Tunnel Overlap Refusal (Client)" in docs/Architecture.md).
+        // Runs before any TUN/route setup so every reconnect attempt is
+        // guarded with nothing to unwind, and after the handshake so only
+        // families the server actually assigned are checked — a route for an
+        // unassigned family is never installed (see `will_add_routes` below).
+        // Default routes and their /1 halves are exempt: full tunnel is
+        // supported on desktop.
         let overlap_routes4: &[Ipv4Net] = if server_info.assigned_ip.is_some() {
             &self.config.routes
         } else {
@@ -562,8 +562,8 @@ impl VpnClient {
         // session — the come-home case: the routed subnet appears on-link and
         // LAN traffic starts hairpinning through the tunnel, while the QUIC
         // session may survive the network switch, so the reconnect loop's
-        // connect-time check would never re-run (§2 of
-        // docs/Desktop-Overlap-and-Network-Change-Plan.md). On conflict the
+        // connect-time check would never re-run (see
+        // docs/Desktop-Overlap-and-Network-Change.md). On conflict the
         // watcher records the typed refusal error and closes the connection;
         // `run_tunnel` unwinds through its normal cleanup path and the error
         // is surfaced below. Skipped when every configured route is
@@ -1809,11 +1809,11 @@ impl Drop for AbortOnDropTask {
 /// conflicting subnet (arriving home with the VPN still up) goes unnoticed.
 /// Polling is deliberate: the event-driven watcher crates are event-driven
 /// only on the deprioritized platforms and would poll on macOS anyway (see
-/// docs/Desktop-Overlap-and-Network-Change-Plan.md §2).
+/// "Why the watcher polls" in docs/Desktop-Overlap-and-Network-Change.md).
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 const LOCAL_NETWORK_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Spawn the mid-session overlap watcher (§2): poll the on-link networks and,
+/// Spawn the mid-session overlap watcher: poll the on-link networks and,
 /// when the set changes, re-run the split-tunnel conflict check against the
 /// same family-gated routes the connect-time check used. On conflict the
 /// session cannot safely continue, so the watcher records the typed refusal
