@@ -44,8 +44,8 @@ Out of scope (by design):
 
 - **Full tunnel** (`0.0.0.0/0` / `::/0`) is not offered by the app's editor.
 - **Play Store distribution**, Play signing, and Android TV/Auto form factors.
-- **Session migration across networks** — like the Apple app, a network change
-  disconnects; the user reconnects on the new network.
+- **Session migration across networks** — a network change disconnects; the
+  user reconnects on the new network. (The Apple app keeps the tunnel up.)
 
 ## How it reuses the core
 

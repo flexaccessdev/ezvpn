@@ -51,13 +51,13 @@ such as a DNS server on the VPN host, can be reached through the tunnel.
   stays local. Copying the iOS check as it is would refuse every full-tunnel
   session. Only a *specific* routed prefix that overlaps an on-link subnet is
   refused.
-- **The session stops when an overlap appears, not on every network change.**
-  iOS sessions are short. There, `NWPathMonitor` ends the tunnel on any change
-  of the physical network, and the user connects again. Desktop sessions run
-  for a long time, so a plain network change, such as one café to another,
-  does not end the session. If the tunnel breaks, the reconnect loop dials
-  again, and the connect-time check runs on the new network. The watcher stops
-  the session only when a routed subnet becomes on-link.
+- **The watcher polls instead of using `NWPathMonitor`.** The policy is the same
+  on both: a plain network change, such as one café to another, does not end
+  the session, and only a routed subnet that becomes on-link does. The Apple app
+  runs the check on each `NWPathMonitor` update; the desktop client polls (see
+  [Why the watcher polls](#why-the-watcher-polls)). If the tunnel breaks, the
+  desktop reconnect loop dials again, and the connect-time check runs on the new
+  network.
 - **This is for networks you move between, not routed cloud prefixes.** With
   a routed global IPv6 cloud prefix (an AWS-style deployment), the client
   never sits inside that subnet, so the overlap cannot happen on-link.
