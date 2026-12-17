@@ -11,8 +11,8 @@ the traffic end to end, direct or relayed, and both ends authenticate with
 ML-DSA-87 keys ([what post-quantum covers](https://flexaccess.dev/post-quantum)).
 
 Watch a server and a client being set up side by side, from install to the
-first ping through the tunnel: [flexaccess.dev/ezvpn/#demo](https://flexaccess.dev/ezvpn/#demo).
-The user guides live on [flexaccess.dev](https://flexaccess.dev/ezvpn/); see
+first ping through the tunnel: [flexaccess.dev/ezvpn#demo](https://flexaccess.dev/ezvpn#demo).
+The user guides live on [flexaccess.dev](https://flexaccess.dev/ezvpn); see
 [Documentation](#documentation).
 
 > [!WARNING]
@@ -172,7 +172,7 @@ flexaccess-keys show-client-key --private-key-file client.key
 
 ## Documentation
 
-User guides, on [flexaccess.dev/ezvpn](https://flexaccess.dev/ezvpn/):
+User guides, on [flexaccess.dev/ezvpn](https://flexaccess.dev/ezvpn):
 
 - [Set up a server](https://flexaccess.dev/ezvpn/server) — install, server
   identity, authorized clients, the server config, relays and address
@@ -284,7 +284,7 @@ core, the C interface, and build steps, and
   forwards to chosen TCP services, over the same transport and with the same
   keys. It needs no root and isn't a VPN, so it runs next to ezvpn or another
   VPN, on a phone as well. See
-  [flexaccess.dev/flextunnel](https://flexaccess.dev/flextunnel/).
+  [flexaccess.dev/flextunnel](https://flexaccess.dev/flextunnel).
 - [flexaccess-keys](https://github.com/flexaccessdev/flexaccess-keys) — the
   shared FlexAccess authentication key format and its client and server key
   CLI, where the server's and the CLI clients' `ezvpn` keys
