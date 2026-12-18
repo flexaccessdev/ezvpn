@@ -178,9 +178,12 @@ secret_file = "./vpn-server.key"
 # Optional shared bearer token for a private relay deployment. When set, it is
 # sent to every custom relay as an "Authorization: Bearer <token>" header. It is
 # only valid together with relay_urls (above) — setting it with the default
-# relays is rejected at startup. Every relay URL must then be https:// or wss://:
-# the token is only ever sent over TLS. All endpoints (server and clients) that
-# use the private relay must present the same token.
+# relays is rejected at startup. Every relay URL must then be https:// or wss://,
+# so the token is only ever sent over TLS, or http:// or ws:// on this machine
+# (a loopback address or localhost), where it never leaves the host: a server
+# beside a relay behind a Cloudflare Tunnel dials it at http://localhost:<port>
+# while clients dial the tunnel's https:// URL. All endpoints (server and
+# clients) that use the private relay must present the same token.
 # relay_auth_token = "your-shared-relay-token"
 #
 # Whether the custom relays serve QUIC address discovery, all of them or none
