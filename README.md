@@ -67,7 +67,7 @@ What it deliberately is not:
   last resort, for the few networks that leave no direct path (some
   carrier-grade NATs, UDP blocked outright). A relayed tunnel works, as best
   effort. The public default relays limit the rate of what they carry.
-  [Relays of your own](https://github.com/flexaccessdev/flexaccess-iroh/blob/main/docs/self-hosting.md)
+  [Relays of your own](https://flexaccess.dev/relays/self-hosting)
   need not, yet even through one with no limit a packet the relay connection
   cannot take at once is dropped rather than queued, so that a slow relay never
   holds up a direct path. The tunnel does not send it again: TCP inside the
@@ -224,8 +224,11 @@ The native apps link the Rust core built here: `./build-apple.sh`
   network, and what was left out
 - [`docs/Roadmap.md`](docs/Roadmap.md) — plans
 - The iroh transport layer shared with the other FlexAccess tools (relays and
-  address lookup, relay self-hosting) is documented once in
-  [flexaccess-iroh](https://github.com/flexaccessdev/flexaccess-iroh/tree/main/docs).
+  address lookup, relay failover) is documented once in
+  [flexaccess-iroh](https://github.com/flexaccessdev/flexaccess-iroh/tree/main/docs);
+  the guides for using relays are on the website:
+  [Relays](https://flexaccess.dev/relays) and
+  [Self-host a relay](https://flexaccess.dev/relays/self-hosting).
 
 ## Apple App
 
