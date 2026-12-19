@@ -27,14 +27,20 @@ In scope:
 - **Experimental full tunnel** — `0.0.0.0/0` for IPv4 or `::/0` for IPv6, as
   in the desktop CLI and the Apple app. The overlap refusal exempts them, and
   Android's VPN routing table holds only the routes the app gives it, so the
-  on-link subnets under a full-tunnel route join the bypass set
-  (`excludeRoute`) to keep the local network off the tunnel. The app also takes
-  itself off the VPN (`addDisallowedApplication`), so the core's own transport
-  (discovery, addresses learned mid-session) never enters the tunnel, as the
-  Apple provider's traffic never does; the app's UI has nothing to reach
-  through the tunnel. Configure tunnel DNS servers too: a resolver off the
-  local subnet (a carrier's, on cellular) is otherwise reached through the
-  tunnel.
+  on-link subnets under a full-tunnel route are excluded (`excludeRoute`) to
+  keep the local network off the tunnel. The app also takes itself off the VPN
+  (`addDisallowedApplication`), so the core's own transport (discovery,
+  addresses learned mid-session) never enters the tunnel, as the Apple
+  provider's traffic never does; the app's UI has nothing to reach through the
+  tunnel. The core's underlay bypass is then not applied, since it would only
+  route other apps' traffic to the relay and server addresses around the
+  tunnel. Configure tunnel DNS servers too: a resolver off the local subnet (a
+  carrier's, on cellular) is otherwise reached through the tunnel. Known
+  limitation: the on-link subnets are read once at connect. A new or lost
+  network disconnects, but a subnet change on the same network (a DHCP lease
+  on another subnet, IPv6 prefix renumbering) is not followed until the user
+  reconnects: the new subnet goes into the tunnel, and the old one stays
+  excluded.
 - **Optional tunnel DNS, including split DNS (match domains)** — the same
   profile fields as iOS. Android has no per-domain DNS for VPNs, so match
   domains are implemented by an in-tunnel forwarder in the Rust core (see
