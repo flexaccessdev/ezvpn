@@ -34,10 +34,11 @@ overlap), `VpnClient::connect` and `spawn_local_network_overlap_watch` in
 Routing the local subnet into the tunnel cuts off the hosts on that subnet.
 That includes the gateway that carries the tunnel's own traffic. The desktop
 client used to work around this by adding more bypass routes. The iOS app
-(`splitTunnelConflict` in ezvpn-apple `Packages/TunnelCore`) refuses to start
-instead, and the desktop client now does the same.
+(`splitTunnelConflict` in ezvpn-apple `Packages/TunnelCore`) routes nothing while
+a route overlaps the local network (it stands by), and the desktop client now
+refuses to start in that case.
 
-Refusing also gives the client a guarantee: in any session that starts, a
+Refusing also gives the client a guarantee: in any session that routes, a
 private-scope server address inside a *specific* routed prefix cannot be
 reached outside the tunnel. A full tunnel is the exception (see below): the
 on-link subnet stays off it, so an address there is reached directly and needs
@@ -101,7 +102,9 @@ aborted only when it exits normally.
   away, with nothing for the user to do. The watcher is already the building
   block for this. Whether it is needed, given the restart behavior of service
   managers, is open in
-  [#143](https://github.com/flexaccessdev/ezvpn/issues/143).
+  [#143](https://github.com/flexaccessdev/ezvpn/issues/143). The Apple app does this
+  already, without a flag (see
+  [Network overlap standby](Apple-App.md#network-overlap-standby)).
 - **Ending a session after a network change with no overlap.** A QUIC
   session that survives a network change keeps its bypass routes. Those were
   pinned to the old network's gateway, which is captured once per `connect()`

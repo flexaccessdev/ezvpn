@@ -373,8 +373,9 @@ point-to-point — which covers tun/utun — not-running interfaces, and IPv6
 link-local); the check runs after the handshake so only address families the
 server actually assigned are considered, and it guards every reconnect attempt.
 The error is non-recoverable: the reconnect loop exits and the user reconnects
-deliberately (iOS parity — the same check lives in ezvpn-apple
-`TunnelCore/LocalNetworks.swift`).
+deliberately. The same check lives in ezvpn-apple
+`TunnelCore/LocalNetworks.swift`, where a conflict puts the tunnel on standby
+instead (see [Network overlap standby](Apple-App.md#network-overlap-standby)).
 
 **Full-tunnel carve-out (desktop, Apple and Android apps):** default routes and
 the `/1` half-routes they expand to (`prefix_len <= 1`) are exempt. Full tunnel
@@ -386,8 +387,8 @@ subnets under a full-tunnel route to its bypass set instead.
 **Gateway host-route exemption (both platforms):** the check covers only the
 *configured* split-tunnel routes. The server-advertised gateway host prefix
 (`/32`/`/128`), which is always routed, is not checked — on desktop it is
-installed after the check without being part of it, and on iOS the check runs
-before the handshake, so the gateway is not yet known. In the very rare case
+installed after the check without being part of it, and the Apple app checks
+only the configured routes too. In the very rare case
 where the server's VPN gateway IP falls inside an on-link subnet, the session
 starts and the more-specific host route shadows that single local address for
 the duration of the session (the rest of the subnet is unaffected). The fix is
@@ -406,6 +407,10 @@ conflict check when the set changes. On conflict it records the same
 non-recoverable error and closes the QUIC connection, so the data loop
 unwinds through its normal cleanup, the routes and TUN are torn down, and the
 client exits with the refusal message instead of redialing.
+
+The Apple app runs the same check at start and on every network change, and
+stands by instead of refusing or ending the session (see
+[Network overlap standby](Apple-App.md#network-overlap-standby)).
 
 ### Underlay Bypass Routes
 
@@ -429,8 +434,9 @@ whether a candidate address needs pinning.
 (RFC1918/ULA/link-local — the server's LAN addresses) are never bypassed, even
 when a routed prefix covers them — the same filter the iOS client applies to
 its `excludedRoutes` (`overlapping_underlay_excludes`). This is sound because
-of the overlap refusal above: a session only starts when no specific routed
-prefix overlaps the local network, so a private-scope server address inside a
+of the overlap check above: a session only routes while no specific routed
+prefix overlaps the local network (the desktop client refuses, the Apple app
+stands by), so a private-scope server address inside a
 routed prefix is unreachable off-tunnel anyway; and in full tunnel the
 connected LAN route is more specific than the installed `/1` halves, so the
 local network needs no pinned route either. Bypassing such an address would

@@ -129,8 +129,9 @@ extension applies them as `excludedRoutes`, so the OS keeps those packets on
 the underlay (Wi-Fi/cellular).
 
 Private-scope server addresses (RFC1918/ULA/link-local) are **never** bypassed:
-the app refuses to start when a *specific* routed prefix overlaps the local
-network, so such an address inside one is unreachable off-tunnel; under a full
+the app routes only while no *specific* routed prefix overlaps the local
+network (it stands by otherwise), so such an address inside one is unreachable
+off-tunnel; under a full
 tunnel the device's on-link subnet stays off the tunnel, so an address there
 needs no bypass either. Bypassing them would only blackhole real tunnel
 destinations that share the server's LAN address (e.g. a DNS server running on
@@ -151,6 +152,29 @@ disruptive).
 underlay while connected. To reach the server *through* the tunnel, use its
 VPN-internal gateway IP, not the public address that doubles as the transport
 endpoint.
+
+## Network overlap standby
+
+The extension runs the desktop client's overlap check (see
+[Split-Tunnel Overlap Refusal](Architecture.md#split-tunnel-overlap-refusal-client))
+when it applies a session's network settings, and again on every path update
+(`NWPathMonitor`). A conflict puts the tunnel on **standby** rather than
+refusing or ending it, whether the tunnel is starting or already running. On
+standby the interface carries the session's addresses and MTU only: no
+included or excluded routes and no DNS, so the local network works normally.
+When no route overlaps any more, the extension applies the full settings. The
+QUIC session stays up throughout, so resuming takes no reconnect, and the
+core's in-place reconnect keeps running while on standby.
+
+The OS shows standby as reasserting. The app tells it apart from a reconnect by
+the `standby` reason in the runtime-configuration reply (provider message byte
+`0`), which it polls while the tunnel is reasserting, and shows *Standby* with
+that reason. A session the server makes reconnect afresh (`RECONFIGURE`) on an
+overlapping network comes up on standby too.
+
+Darwin still sends replies from the tunnel's own address back through the
+tunnel on standby, so the device keeps answering pings to its VPN address. Only
+traffic the device starts follows the (now empty) tunnel routes.
 
 ## Building
 
