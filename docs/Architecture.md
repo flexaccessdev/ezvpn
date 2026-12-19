@@ -7,9 +7,10 @@ opening inbound ports on the VPN server. In practice that usually means running
 an `ezvpn` server inside a private network, such as a home LAN or an AWS VPC,
 so a remote client can reach the devices on that LAN, or private AWS resources
 and hosts in private/egress-only subnets. Split routing to explicit private prefixes is the main design target.
-Full-tunnel default routing is supported, but remains more experimental because
-it interacts with broad host routes and the underlay bypass routes needed for
-iroh server and relay addresses.
+Full-tunnel default routing is supported, for IPv4, IPv6 or both at once (a
+dual-stack full tunnel, `0.0.0.0/0` plus `::/0`), but remains more experimental
+because it interacts with broad host routes and the underlay bypass routes
+needed for iroh server and relay addresses.
 
 Three design principles shape the architecture:
 

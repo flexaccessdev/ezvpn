@@ -26,8 +26,8 @@ In scope:
 
 - **Dual-stack split tunnel** — IPv4, IPv6, or both, to explicit routed
   prefixes. Both route lists are optional and independent.
-- **Experimental full tunnel** — `0.0.0.0/0` for IPv4 or `::/0` for IPv6, as
-  in the desktop CLI. The overlap refusal exempts them (see
+- **Experimental full tunnel** — `0.0.0.0/0` for IPv4, `::/0` for IPv6, or
+  both, as in the desktop CLI. The overlap refusal exempts them (see
   [Split-Tunnel Overlap Refusal](Architecture.md#split-tunnel-overlap-refusal-client)),
   and the underlay bypass below keeps the relay and server addresses known at
   connect out of the tunnel (not ones learned later in the session). On iOS,

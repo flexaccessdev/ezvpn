@@ -24,8 +24,8 @@ In scope:
 
 - **Dual-stack split tunnel** — IPv4, IPv6, or both, to explicit routed
   prefixes. Both route lists are optional and independent.
-- **Experimental full tunnel** — `0.0.0.0/0` for IPv4 or `::/0` for IPv6, as
-  in the desktop CLI and the Apple app. The overlap refusal exempts them, and
+- **Experimental full tunnel** — `0.0.0.0/0` for IPv4, `::/0` for IPv6, or
+  both, as in the desktop CLI and the Apple app. The overlap refusal exempts them, and
   Android's VPN routing table holds only the routes the app gives it, so the
   on-link subnets under a full-tunnel route are excluded (`excludeRoute`) to
   keep the local network off the tunnel. The app also takes itself off the VPN
