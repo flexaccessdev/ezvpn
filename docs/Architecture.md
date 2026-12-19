@@ -367,10 +367,11 @@ Routing a subnet the host is on into the tunnel would cut off on-link hosts,
 including the gateway carrying the tunnel's own underlay. So while a configured
 split-tunnel route overlaps a network the host is currently on, the client
 stands by: the session stays up, but its split-tunnel routes are withdrawn
-until no route overlaps. The Apple app does the same (see
-[Network overlap standby](Apple-App.md#network-overlap-standby)); the Android
-app refuses to start instead (see
-[Android-App.md](Android-App.md#network-changes-secrets-local-network-refusal)).
+until no route overlaps. The Apple and Android apps do the same (see
+[Network overlap standby](Apple-App.md#network-overlap-standby) and
+[Network changes and overlap standby](Android-App.md#network-changes-and-overlap-standby)).
+On Android each change establishes a new interface, and the running session
+moves onto its fd (`TunSwaps`).
 
 On-link subnets are enumerated in `net/local_networks.rs` (skipping loopback,
 point-to-point — which covers tun/utun — not-running interfaces, and IPv6
@@ -432,8 +433,8 @@ whether a candidate address needs pinning.
 when a routed prefix covers them — the same filter the iOS client applies to
 its `excludedRoutes` (`overlapping_underlay_excludes`). This is sound because
 of the overlap check above: a session only routes while no specific routed
-prefix overlaps the local network (the desktop client and the Apple app stand
-by, the Android app refuses), so a private-scope server address inside a
+prefix overlaps the local network (every client stands by), so a
+private-scope server address inside a
 routed prefix is unreachable off-tunnel anyway; and in full tunnel the
 connected LAN route is more specific than the installed `/1` halves, so the
 local network needs no pinned route either. Bypassing such an address would

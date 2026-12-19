@@ -79,7 +79,7 @@
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::net::{IpAddr, SocketAddr, SocketAddrV4, SocketAddrV6};
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::BorrowedFd;
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
@@ -136,6 +136,10 @@ pub struct EzvpnHandle {
     /// Configured custom relays, retained so [`ezvpn_conn_path`] can probe their
     /// `/healthz` on demand.
     relay_config: RelayConfig,
+    /// Feeds replacement tun fds to the running loop ([`EzvpnHandle::swap_tun`]),
+    /// present after [`ezvpn_run`].
+    #[cfg(target_os = "android")]
+    tun_fds: Option<tokio::sync::mpsc::UnboundedSender<std::os::fd::OwnedFd>>,
 }
 
 #[derive(Deserialize)]
@@ -522,6 +526,8 @@ pub(crate) fn connect_inner(json: &str) -> Result<(EzvpnHandle, String), String>
             endpoint,
             closes,
             relay_config,
+            #[cfg(target_os = "android")]
+            tun_fds: None,
         },
         result_json,
     ))
@@ -617,6 +623,14 @@ impl EzvpnHandle {
             }
         };
 
+        #[cfg(target_os = "android")]
+        let tun_fds_rx = {
+            let (tun_fds, tun_fds_rx) = tokio::sync::mpsc::unbounded_channel();
+            self.tun_fds = Some(tun_fds);
+            Some(tun_fds_rx)
+        };
+        #[cfg(not(target_os = "android"))]
+        let tun_fds_rx = None;
         let stopped = self.stopped.clone();
         // Like the exit hook, events stay silent once `stop` has been called,
         // and run under the lock so `stop` waits for one in flight.
@@ -630,11 +644,9 @@ impl EzvpnHandle {
             }) as SessionEvents
         });
         let task = self.runtime.spawn(async move {
-            // `owned_fd` is owned by this task and closed when it ends; `run`
-            // dups it again into the TunDevice, so our copy outlives that
-            // internal dup setup.
-            let result = session.run(owned_fd.as_raw_fd(), events).await;
-            drop(owned_fd);
+            // `run` owns `owned_fd` (and each replacement) and dups it again
+            // into a TunDevice per session.
+            let result = session.run(owned_fd, events, tun_fds_rx).await;
             // `stop` sets the flag before aborting, so a loop that ends on its
             // own in the same instant still honors "stop never notifies"; the
             // hook runs under the lock so `stop` waits for it.
@@ -648,6 +660,38 @@ impl EzvpnHandle {
         });
         self.task = Some(task);
         Ok(())
+    }
+
+    /// Move the running loop onto `tun_fd`, a new interface's fd (see
+    /// [`MobileSession::run`]). The fd is `dup`ed before this returns, so the
+    /// caller may close its copy, and the previous interface's, right after.
+    /// Fails when no loop runs. Android only: the Apple extension changes its
+    /// routes in place.
+    #[cfg(target_os = "android")]
+    pub(crate) fn swap_tun(&self, tun_fd: c_int) -> Result<(), String> {
+        let Some(tun_fds) = &self.tun_fds else {
+            return Err("the tunnel is not running".to_string());
+        };
+        // SAFETY: the app passes the fd of the interface it just established
+        // and keeps it open across this call; we only take our own dup.
+        let owned_fd = unsafe { BorrowedFd::borrow_raw(tun_fd) }
+            .try_clone_to_owned()
+            .map_err(|e| format!("failed to dup tun fd: {e}"))?;
+        tun_fds
+            .send(owned_fd)
+            .map_err(|_| "the tunnel has ended".to_string())
+    }
+
+    /// Tell iroh the device's networks may have changed, so it re-reads its
+    /// interfaces and re-probes paths at once. Android needs this from the app:
+    /// it gives native code no way to watch the networks itself. Returns at
+    /// once; the work runs on the embedded runtime. Android only: iroh watches
+    /// the networks itself on Apple platforms.
+    #[cfg(target_os = "android")]
+    pub(crate) fn network_change(&self) {
+        let endpoint = self.endpoint.clone();
+        self.runtime
+            .spawn(async move { endpoint.network_change().await });
     }
 
     /// The shared body of [`ezvpn_stop`]: abort the loop (if any), close the

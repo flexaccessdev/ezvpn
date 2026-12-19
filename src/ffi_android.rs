@@ -363,6 +363,43 @@ pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_run<'caller>(
         .resolve::<ThrowIllegalState>()
 }
 
+/// `swapTun(handle: Long, tunFd: Int)` — move the running loop onto the fd of
+/// a newly `establish()`ed interface: the service rebuilds the interface to
+/// change its routes (overlap standby and resume, a full tunnel's local
+/// exclusions), and the session carries on over the new one. The fd is
+/// `dup`ed before this returns, so the caller may close its
+/// `ParcelFileDescriptor`, and the previous one, right after. Throws when the
+/// loop is not running.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_swapTun<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    handle: jlong,
+    tun_fd: jint,
+) {
+    unowned_env
+        .with_env(|_env| -> NativeResult<()> { Ok(session_ref(handle)?.handle.swap_tun(tun_fd)?) })
+        .resolve::<ThrowIllegalState>()
+}
+
+/// `networkChanged(handle: Long)` — tell iroh the device's networks changed,
+/// so it re-reads its interfaces and re-probes paths now rather than at the
+/// next failure: Android gives native code no way to watch the networks, so
+/// the service forwards its `ConnectivityManager` callbacks. Returns at once.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_networkChanged<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    handle: jlong,
+) {
+    unowned_env
+        .with_env(|_env| -> NativeResult<()> {
+            session_ref(handle)?.handle.network_change();
+            Ok(())
+        })
+        .resolve::<ThrowIllegalState>()
+}
+
 /// `state(handle: Long): String` — the run loop's latest state as
 /// `{"state":"up"|"reconnecting"|"ended"|"reconfigure","message":…}`.
 /// `reconnecting` may come and go; `ended` and `reconfigure` are final (the
