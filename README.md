@@ -87,7 +87,10 @@ What it deliberately is not:
   VPNs at all.
 
 The CLI, the Windows app, the Apple app and the Android app support
-experimental full-tunnel routing (`0.0.0.0/0` and `::/0`).
+experimental full-tunnel routing (`0.0.0.0/0` and `::/0`). Route both for a
+dual-stack full tunnel, as with a WireGuard client's `AllowedIPs = 0.0.0.0/0,
+::/0`; the server then needs `network6`, and its host forwards and NATs both
+families. See [Full tunnel](https://flexaccess.dev/ezvpn/cli#full-tunnel).
 
 ## Deployment Model
 
