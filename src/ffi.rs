@@ -139,7 +139,7 @@ pub struct EzvpnHandle {
     /// Feeds replacement tun fds to the running loop ([`EzvpnHandle::swap_tun`]),
     /// present after [`ezvpn_run`].
     #[cfg(target_os = "android")]
-    tun_fds: Option<tokio::sync::mpsc::UnboundedSender<std::os::fd::OwnedFd>>,
+    tun_fds: Option<crate::tunnel::mobile::TunFdSlot>,
 }
 
 #[derive(Deserialize)]
@@ -625,9 +625,9 @@ impl EzvpnHandle {
 
         #[cfg(target_os = "android")]
         let tun_fds_rx = {
-            let (tun_fds, tun_fds_rx) = tokio::sync::mpsc::unbounded_channel();
-            self.tun_fds = Some(tun_fds);
-            Some(tun_fds_rx)
+            let slot = crate::tunnel::mobile::TunFdSlot::default();
+            self.tun_fds = Some(slot.clone());
+            Some(slot)
         };
         #[cfg(not(target_os = "android"))]
         let tun_fds_rx = None;
@@ -665,8 +665,9 @@ impl EzvpnHandle {
     /// Move the running loop onto `tun_fd`, a new interface's fd (see
     /// [`MobileSession::run`]). The fd is `dup`ed before this returns, so the
     /// caller may close its copy, and the previous interface's, right after.
-    /// Fails when no loop runs. Android only: the Apple extension changes its
-    /// routes in place.
+    /// Fails before [`EzvpnHandle::run`]; after the loop ended the fd is only
+    /// dropped (the app learns of the end from `state`). Android only: the
+    /// Apple extension changes its routes in place.
     #[cfg(target_os = "android")]
     pub(crate) fn swap_tun(&self, tun_fd: c_int) -> Result<(), String> {
         let Some(tun_fds) = &self.tun_fds else {
@@ -677,9 +678,8 @@ impl EzvpnHandle {
         let owned_fd = unsafe { BorrowedFd::borrow_raw(tun_fd) }
             .try_clone_to_owned()
             .map_err(|e| format!("failed to dup tun fd: {e}"))?;
-        tun_fds
-            .send(owned_fd)
-            .map_err(|_| "the tunnel has ended".to_string())
+        tun_fds.put(owned_fd);
+        Ok(())
     }
 
     /// Tell iroh the device's networks may have changed, so it re-reads its

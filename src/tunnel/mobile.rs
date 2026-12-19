@@ -59,11 +59,12 @@ use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId};
 use rand::RngExt;
-use tokio::sync::mpsc;
+use tokio::sync::Notify;
 
 use crate::auth::{ClientKey, Fingerprint};
 use crate::config::VPN_MTU;
 use crate::error::{VpnError, VpnResult};
+use crate::ffi_common::lock_ignoring_poison;
 use crate::net::device::TunDevice;
 use crate::transport::endpoint::{
     PendingCloses, RelayConfig, close_and_finish, close_failed_start, connect_with_timeout,
@@ -308,7 +309,7 @@ impl MobileSession {
     /// (peer close, heartbeat or idle timeout, or a fatal I/O error). Consumes
     /// the session.
     ///
-    /// Each fd `tun_fds` delivers replaces the one in use, on the running
+    /// Each fd put in `tun_fds` replaces the one in use, on the running
     /// session and for every reconnect after it (the Android service
     /// establishes a new interface to change its routes). A replacement that
     /// cannot be wrapped ends the session with that error.
@@ -329,7 +330,7 @@ impl MobileSession {
         self,
         tun_fd: OwnedFd,
         events: Option<SessionEvents>,
-        mut tun_fds: Option<mpsc::UnboundedReceiver<OwnedFd>>,
+        tun_fds: Option<TunFdSlot>,
     ) -> VpnResult<()> {
         let applied = self.link.network_config();
         let local_iroh_udp_ports: Arc<HashSet<u16>> =
@@ -339,10 +340,8 @@ impl MobileSession {
         loop {
             // A replacement handed over while no tunnel ran (between
             // reconnect attempts): the newest wins.
-            if let Some(fds) = tun_fds.as_mut() {
-                while let Ok(fd) = fds.try_recv() {
-                    tun_fd = fd;
-                }
+            if let Some(fd) = tun_fds.as_ref().and_then(TunFdSlot::take) {
+                tun_fd = fd;
             }
             // `run_tunnel` consumes the device; wrap a fresh dup of the
             // current fd for each session.
@@ -377,7 +376,7 @@ impl MobileSession {
                 // aborts its spawned tasks only on its own exit.
                 let fd = tokio::select! {
                     result = &mut tunnel => break result,
-                    Some(fd) = next_fd(&mut tun_fds), if swap_error.is_none() => fd,
+                    fd = next_fd(tun_fds.as_ref()), if swap_error.is_none() => fd,
                 };
                 match TunDevice::from_raw_fd(fd.as_raw_fd(), VPN_MTU)
                     .and_then(|device| swapper.swap(device))
@@ -462,14 +461,42 @@ impl MobileSession {
     }
 }
 
-/// The next tun fd `fds` delivers; pending forever without a channel or once
-/// it closes, so a `select!` branch on it never fires then.
-async fn next_fd(fds: &mut Option<mpsc::UnboundedReceiver<OwnedFd>>) -> Option<OwnedFd> {
+/// The newest replacement tun fd for [`MobileSession::run`], not yet taken.
+/// Putting one closes any it replaces, so fds handed over faster than the
+/// loop takes them (interfaces rebuilt during a reconnect's backoff) never
+/// pile up.
+#[derive(Clone, Default)]
+pub struct TunFdSlot(Arc<(Mutex<Option<OwnedFd>>, Notify)>);
+
+impl TunFdSlot {
+    /// Hand over `fd`, closing a replacement still waiting.
+    pub fn put(&self, fd: OwnedFd) {
+        let old = lock_ignoring_poison(&self.0.0).replace(fd);
+        drop(old);
+        self.0.1.notify_one();
+    }
+
+    fn take(&self) -> Option<OwnedFd> {
+        lock_ignoring_poison(&self.0.0).take()
+    }
+
+    /// Wait for the next replacement. `notify_one` keeps a permit when no one
+    /// waits, so one put between the `take` and the wait is not missed.
+    async fn next(&self) -> OwnedFd {
+        loop {
+            if let Some(fd) = self.take() {
+                return fd;
+            }
+            self.0.1.notified().await;
+        }
+    }
+}
+
+/// The next replacement fd; pending forever without a slot, so a `select!`
+/// branch on it never fires then.
+async fn next_fd(fds: Option<&TunFdSlot>) -> OwnedFd {
     match fds {
-        Some(rx) => match rx.recv().await {
-            Some(fd) => Some(fd),
-            None => std::future::pending().await,
-        },
+        Some(slot) => slot.next().await,
         None => std::future::pending().await,
     }
 }
