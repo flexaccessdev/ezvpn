@@ -258,9 +258,9 @@ for using the app.
 
 [`ezvpn-android`](https://github.com/flexaccessdev/ezvpn-android) is a native
 Kotlin/Compose client for Android that connects to an `ezvpn` server built from
-this repo (dual-stack split tunnel, optional tunnel DNS including split-DNS
-match domains via an in-tunnel forwarder, always-on support; no full tunnel or
-Play Store distribution). The tunnel runs in a `VpnService` that is handed the
+this repo (dual-stack split tunnel, experimental full tunnel, optional tunnel
+DNS including split-DNS match domains via an in-tunnel forwarder, always-on
+support; no Play Store distribution). The tunnel runs in a `VpnService` that is handed the
 OS tun fd, like the Apple extension. The Rust core builds into one
 `libezvpn.so` per ABI here (`./build-android.sh`, released as
 `libezvpn-android.zip`), which the app loads through a small JNI surface.
