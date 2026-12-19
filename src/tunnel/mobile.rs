@@ -221,7 +221,8 @@ impl MobileSession {
     /// is down or not up yet is the ordinary case (the OS may start the
     /// tunnel before the server is back). A permanent error (a refused key, a
     /// bad config) is returned at once, and `cancel` ends the connect, the
-    /// attempt in flight included, with [`VpnError::Cancelled`].
+    /// endpoint's start and the attempt in flight included, with
+    /// [`VpnError::Cancelled`].
     ///
     /// A connect that fails leaves no endpoint behind: it is closed, and the
     /// closes are waited for (bounded, see [`close_failed_start`]), before
@@ -233,18 +234,29 @@ impl MobileSession {
             .map_err(|e| VpnError::config_with_source("Invalid server node ID", e))?;
 
         let closes = PendingCloses::new();
-        let endpoint =
-            match create_client_endpoint(&cfg.relay_config, &cfg.exclude_direct_paths, &closes)
-                .await
-            {
-                Ok(endpoint) => endpoint,
-                Err(e) => {
-                    close_failed_start(None, &closes).await;
-                    return Err(VpnError::Signaling(format!(
-                        "Failed to create iroh endpoint: {e}"
-                    )));
-                }
-            };
+        // The endpoint waits for a relay to come online: cancellable too.
+        let created = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            created = create_client_endpoint(
+                &cfg.relay_config,
+                &cfg.exclude_direct_paths,
+                &closes,
+            ) => Some(created),
+        };
+        let Some(created) = created else {
+            close_failed_start(None, &closes).await;
+            return Err(VpnError::Cancelled);
+        };
+        let endpoint = match created {
+            Ok(endpoint) => endpoint,
+            Err(e) => {
+                close_failed_start(None, &closes).await;
+                return Err(VpnError::Signaling(format!(
+                    "Failed to create iroh endpoint: {e}"
+                )));
+            }
+        };
 
         let mut addr = EndpointAddr::new(server_id);
         for url in cfg.relay_config.custom_urls() {
