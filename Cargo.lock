@@ -884,7 +884,7 @@ dependencies = [
 
 [[package]]
 name = "ezvpn"
-version = "0.0.91"
+version = "0.0.92"
 dependencies = [
  "android_logger",
  "anyhow",
