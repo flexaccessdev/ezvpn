@@ -390,7 +390,7 @@ impl VpnClient {
         // families the server actually assigned are checked — a route for an
         // unassigned family is never installed (see `will_add_routes` below).
         // Default routes and their /1 halves are exempt: full tunnel is
-        // supported on desktop.
+        // supported.
         let overlap_routes4: &[Ipv4Net] = if server_info.assigned_ip.is_some() {
             &self.config.routes
         } else {
@@ -2049,10 +2049,12 @@ fn private_scope(ip: &IpAddr) -> bool {
 ///
 /// Private-scope addresses (RFC1918/ULA/link-local — the server's LAN
 /// addresses) are deliberately NEVER excluded, even when a routed prefix covers
-/// them: both clients refuse to start when a routed prefix overlaps the local
-/// network, so in any session that starts at all such an address is unreachable
-/// off-tunnel — excluding it would only blackhole a real tunnel destination
-/// that shares the server's LAN address (e.g. a DNS server on the VPN host).
+/// them: both clients refuse to start when a *specific* routed prefix overlaps
+/// the local network, so such an address inside one is unreachable off-tunnel,
+/// and under a full tunnel the on-link subnet stays off the tunnel, so an
+/// address there needs no exclusion either. Excluding it would only blackhole
+/// a real tunnel destination that shares the server's LAN address (e.g. a DNS
+/// server on the VPN host).
 /// The residual self-capture risk (iroh probing that address into the tunnel)
 /// is handled in the data path: `run_tunnel` drops TUN packets carrying a local
 /// iroh UDP port, so the probe dies before encapsulation and the path never

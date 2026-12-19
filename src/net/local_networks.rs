@@ -13,10 +13,10 @@ use std::net::IpAddr;
 
 /// Prefixes at or below this length are the full-tunnel mechanism — default
 /// routes and the `/1` half-routes `expand_default_route*` installs — and are
-/// exempt from the overlap check. Full tunnel is a supported desktop mode
-/// that relies on connected-route specificity plus the global-scope bypass
-/// set; only a *specific* routed prefix overlapping an on-link subnet is
-/// refused (deliberate divergence from iOS, which refuses default routes).
+/// exempt from the overlap check. Full tunnel relies on connected-route
+/// specificity plus the global-scope bypass set; only a *specific* routed
+/// prefix overlapping an on-link subnet is refused. The Apple app exempts the
+/// same prefixes (`fullTunnelMaxPrefix` in ezvpn-apple `TunnelCore`).
 const EXEMPT_MAX_PREFIX_LEN: u8 = 1;
 
 /// One network the host is attached to: the on-link subnet of an up,
@@ -198,9 +198,8 @@ mod tests {
         );
     }
 
-    // Deliberate divergence from iOS (which refuses default routes): full
-    // tunnel is a supported desktop mode, so /0 and the /1 halves that
-    // `expand_default_route*` installs are exempt.
+    // Full tunnel is supported (here and in the Apple app), so /0 and the /1
+    // halves that `expand_default_route*` installs are exempt.
     #[test]
     fn test_default_and_half_routes_exempt() {
         assert_eq!(
