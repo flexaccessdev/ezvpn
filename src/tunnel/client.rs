@@ -402,7 +402,8 @@ impl VpnClient {
         } else {
             &[]
         };
-        let start_locals = local_networks();
+        // An enumeration failure fails open, like iOS: no overlap is seen.
+        let start_locals = local_networks().unwrap_or_default();
         let mut standby = standby_reason(overlap_routes4, overlap_routes6, &start_locals);
 
         // Create TUN device
@@ -1903,11 +1904,15 @@ impl LocalNetworkWatch {
     async fn changed(&mut self) -> Vec<LocalNetwork> {
         loop {
             tokio::time::sleep(LOCAL_NETWORK_POLL_INTERVAL).await;
+            // A failed enumeration keeps the last networks, and with them
+            // the standby decision, until a later poll succeeds.
+            let Some(mut locals) = local_networks() else {
+                continue;
+            };
             // The enumerator already excludes the client's own tun by the
             // point-to-point flag (macOS/Linux); filtering by device name as
             // well covers platforms where the flag mapping is less certain
             // (wintun).
-            let mut locals = local_networks();
             locals.retain(|l| l.interface != self.tun_name);
             if locals != self.last {
                 log::debug!("On-link networks changed: {:?}", locals);

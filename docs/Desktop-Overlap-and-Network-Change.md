@@ -119,3 +119,11 @@ happens.
   [#143](https://github.com/flexaccessdev/ezvpn/issues/143). If it does, the
   fix is to end the session as a `ConnectionLost("network changed")`, which
   can be retried.
+- **Checking that a withdrawn route is gone.** Standby removes the routes the
+  same best-effort way a disconnect does: a failed delete is logged, and the
+  status still reports standby with no routes. The usual cause of a failure
+  is a route someone already deleted, which is harmless. Any other cause
+  would leave the overlapping route in place, sending traffic for that local
+  network into the tunnel until the session ends, and the next poll would not
+  retry. If that shows up, the fix is to make route removal fallible: a
+  withdrawal that fails would close the session instead.

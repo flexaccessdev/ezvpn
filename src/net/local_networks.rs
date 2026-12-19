@@ -48,16 +48,17 @@ impl LocalNetwork {
 /// Enumerate the on-link networks of every active broadcast interface.
 /// Loopback, point-to-point, not-running, and IPv6 link-local entries are
 /// excluded: none of them describe a routable local subnet. On enumeration
-/// failure this logs and returns an empty list (fail open, like iOS).
-pub fn local_networks() -> Vec<LocalNetwork> {
+/// failure this logs and returns `None`, so a caller can tell it apart from
+/// a host on no network.
+pub fn local_networks() -> Option<Vec<LocalNetwork>> {
     let ifaces = match if_addrs::get_if_addrs() {
         Ok(ifaces) => ifaces,
         Err(e) => {
             log::warn!("Failed to enumerate network interfaces: {}", e);
-            return Vec::new();
+            return None;
         }
     };
-    ifaces
+    let locals = ifaces
         .iter()
         .filter(|iface| iface.is_oper_up() && !iface.is_loopback() && !iface.is_p2p())
         .filter_map(|iface| {
@@ -76,7 +77,8 @@ pub fn local_networks() -> Vec<LocalNetwork> {
             };
             LocalNetwork::new(&iface.name, ip, prefix_len)
         })
-        .collect()
+        .collect();
+    Some(locals)
 }
 
 /// The first configured split-tunnel route that overlaps a network the host
@@ -267,7 +269,7 @@ mod tests {
     // with no active interfaces, so safe under CI variability.
     #[test]
     fn test_live_local_networks_exclude_non_routable() {
-        for ln in local_networks() {
+        for ln in local_networks().expect("interfaces enumerate") {
             assert!(!ln.net.addr().is_loopback(), "loopback leaked: {:?}", ln);
             if let IpNet::V6(net) = ln.net {
                 assert!(
