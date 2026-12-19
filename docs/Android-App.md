@@ -107,7 +107,8 @@ service polls instead.
 |---|---|
 | `init(context)` | once per process, from `Application.onCreate`: logcat logging (tag `ezvpn`) and the JVM/context registration that iroh's Android DNS and interface discovery (`hickory-resolver`, `netwatch`, via `ndk-context`) need — without it the first connect aborts the process |
 | `generateClientKey()` / `clientPublicKeyId(secret)` | the shared FlexAccess ML-DSA-87 key format, never reimplemented in Kotlin: the key document (`created`, `public_key_id`, `secret_key`) and what the core makes of a secret key: `{"public_key_id":"mldsa87-id:…"}`, or `{"refused":"mistyped"}` / `{"refused":"malformed"}` for text that is not a key. `clientPublicKeyId` throws only when the key library fails on a well-formed key, which says nothing about the key: the app must not drop a stored key over it |
-| `connect(configJson)` → handle | connect + handshake (blocks; off the main thread) |
+| `connect(configJson, cancel)` → handle | connect + handshake (blocks; off the main thread). A server that is down or not up yet is retried with the desktop backoff, as the CLI retries its first attempt; a permanent error throws at once |
+| `connectCancelNew()` / `connectCancel(cancel)` / `connectCancelFree(cancel)` | the cancel `connect` takes: `connectCancel` from any thread ends its retries (it throws "Connect cancelled"); free it once that connect has returned |
 | `networkConfig(handle)` | the network-config JSON that connect returned |
 | `run(handle, tunFd)` | start the data loop on the `establish()`ed fd (dup'ed before it returns), with the in-place reconnect on |
 | `state(handle)` | `{"state":"up"\|"reconnecting"\|"ended"\|"reconfigure","message":…}`: the run loop's latest event — the C ABI's `EZVPN_EVENT_*`, kept for polling. `ended` and `reconfigure` are final |

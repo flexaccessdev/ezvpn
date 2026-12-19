@@ -80,10 +80,14 @@ Key source in this repo:
 The extension drives the tunnel with three calls (full signatures and JSON
 shapes in [`ios/ezvpn.h`](../ios/ezvpn.h)):
 
-1. `ezvpn_connect(config_json, out_buf, out_len)` — create an iroh endpoint,
-   connect, handshake. Returns an opaque handle and writes the assigned network
-   config (IPv4 and/or IPv6 addresses, gateway, MTU, and the computed
-   `excluded_routes`/`excluded_routes6`) as JSON.
+1. `ezvpn_connect(config_json, cancel, out_buf, out_len)` — create an iroh
+   endpoint, connect, handshake. A server that is down or not up yet is
+   retried with the desktop backoff, as the CLI retries its first attempt;
+   a permanent error (a refused key) returns at once, and `stopTunnel` ends
+   the retries with `ezvpn_connect_cancel(cancel)` (the cancel comes from
+   `ezvpn_connect_cancel_new`). Returns an opaque handle and writes the
+   assigned network config (IPv4 and/or IPv6 addresses, gateway, MTU, and the
+   computed `excluded_routes`/`excluded_routes6`) as JSON.
 2. `ezvpn_run(handle, utun_fd, on_event, ctx)` — start the packet loop on
    the OS-provided `utun` fd (obtained after the extension applies the network
    settings). A lost session (server restart, heartbeat or idle timeout) is
