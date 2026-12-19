@@ -43,6 +43,28 @@ observe connection metadata when it is used for signaling or for carrying
 encrypted traffic. The tunneled payload is still end-to-end encrypted by
 QUIC/TLS 1.3, so relay operators cannot decrypt the VPN data.
 
+Full tunnel does not change this, and its design leaves traffic off the tunnel
+on purpose. Some examples, not a complete list:
+
+- The underlay bypass (see "Underlay Bypass Routes") pins every resolved relay
+  address and every published server address off the tunnel for all of the
+  host's traffic, for the whole session (the Apple app: those known at
+  connect). A relay behind a CDN or a Cloudflare Tunnel resolves to front-end
+  addresses it shares with unrelated sites, which then see the client's own
+  IP. The Android app applies no bypass and takes only itself off the VPN
+  instead.
+- The local network stays off the tunnel, so a LAN DNS resolver is queried
+  over the LAN; the desktop client and the macOS app do not manage DNS.
+- An address family left unrouted, or one the server does not assign, goes out
+  directly.
+- There is no kill switch: the desktop client tears TUN and routes down when a
+  session ends, so traffic goes direct while it reconnects and after it stops.
+  The mobile session reconnects in place, keeping the apps' tunnel up
+  meanwhile.
+
+The user-facing version is
+[Full tunnel does not hide you](https://flexaccess.dev/ezvpn/cli#not-anonymity).
+
 ## VPN Mode
 
 > **Note:** VPN mode requires root/admin privileges. On Windows, you also need `wintun.dll` from https://www.wintun.net/ (official WireGuard project) — download the zip, extract, and copy `wintun/bin/amd64/wintun.dll` to the same directory as the executable (or any directory in the system PATH).

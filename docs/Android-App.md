@@ -212,7 +212,8 @@ runs unless the object is present.
   physical networks present at connect time; a new Wi-Fi/Ethernet network, or
   the loss of a baseline network, tears the session down (cellular appearing
   next to Wi-Fi, or a lingering cellular link dropping while Wi-Fi stays, is
-  ignored). Same policy as the Apple app.
+  ignored). The Apple app differs: it keeps the tunnel through a network change
+  and disconnects only when the new network overlaps a split-tunnel route.
 - **Split-tunnel overlap refusal.** Before connecting, the service enumerates
   the on-link subnets of the current Wi-Fi/Ethernet networks and refuses to
   start when a configured prefix overlaps one (see *Split-Tunnel Overlap
