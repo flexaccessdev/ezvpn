@@ -368,8 +368,9 @@ pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_run<'caller>(
 /// change its routes (overlap standby and resume, a full tunnel's local
 /// exclusions), and the session carries on over the new one. The fd is
 /// `dup`ed before this returns, so the caller may close its
-/// `ParcelFileDescriptor`, and the previous one, right after. Throws when the
-/// loop is not running.
+/// `ParcelFileDescriptor`, and the previous one, right after. Throws before
+/// `run`; once the loop has ended the fd is only dropped, and `state` reports
+/// the end.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_swapTun<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
