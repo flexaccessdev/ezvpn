@@ -438,10 +438,12 @@ pub unsafe extern "C" fn ezvpn_connect_cancel_free(cancel: *mut EzvpnConnectCanc
 
 /// Connect to the server and perform the handshake.
 ///
-/// A recoverable failure (the server down or not up yet, no network) is
-/// retried with the desktop backoff, so this blocks until the connect
+/// Once the endpoint is up, a recoverable failure (the server down or not up
+/// yet) is retried with the desktop backoff, so this blocks until the connect
 /// succeeds, fails for good (a refused key, a bad config), or `cancel` (may
-/// be null: nothing can end the retries then) is cancelled.
+/// be null: nothing can end the retries then) is cancelled. An endpoint that
+/// cannot start (no network, no relay reachable) fails at once, as on the
+/// desktop.
 ///
 /// Returns a non-null handle on success and writes the network-config JSON to
 /// `out_buf`. On failure returns null and writes the error message to `out_buf`.

@@ -120,10 +120,13 @@ void ezvpn_connect_cancel_free(EzvpnConnectCancel *cancel);
 /*
  * Connect to the server and perform the handshake.
  *
- * A recoverable failure (the server down or not up yet, no network) is
- * retried with backoff, as the desktop client retries its first attempt, so
- * this blocks until the connect succeeds, fails for good (a refused key, a
- * bad config), or `cancel` is cancelled. `cancel` may be NULL, but then
+ * Once the endpoint is up, a recoverable failure (the server down or not up
+ * yet) is retried with backoff, as the desktop client retries its first
+ * attempt, so this blocks until the connect succeeds, fails for good (a
+ * refused key, a bad config), or `cancel` is cancelled. An endpoint that
+ * cannot start (it never comes online: no network, no relay reachable) fails
+ * at once, as on the desktop: a caller starting before the device has a
+ * network waits for one itself. `cancel` may be NULL, but then
  * nothing can end the retries; keep it alive until this returns.
  *
  * config_json : NUL-terminated UTF-8 JSON, e.g.
