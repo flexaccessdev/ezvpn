@@ -25,7 +25,7 @@ In scope:
 - **Dual-stack split tunnel** — IPv4, IPv6, or both, to explicit routed
   prefixes. Both route lists are optional and independent.
 - **Experimental full tunnel** — `0.0.0.0/0` for IPv4, `::/0` for IPv6, or
-  both, as in the desktop CLI and the Apple app. The overlap refusal exempts them, and
+  both, as in the desktop CLI and the Apple app. The overlap standby exempts them, and
   Android's VPN routing table holds only the routes the app gives it, so the
   on-link subnets under a full-tunnel route are excluded (`excludeRoute`) to
   keep the local network off the tunnel. The app also takes itself off the VPN
@@ -35,12 +35,10 @@ In scope:
   tunnel. The core's underlay bypass is then not applied, since it would only
   route other apps' traffic to the relay and server addresses around the
   tunnel. Configure tunnel DNS servers too: a resolver off the local subnet (a
-  carrier's, on cellular) is otherwise reached through the tunnel. Known
-  limitation: the on-link subnets are read once at connect. A new or lost
-  network disconnects, but a subnet change on the same network (a DHCP lease
-  on another subnet, IPv6 prefix renumbering) is not followed until the user
-  reconnects: the new subnet goes into the tunnel, and the old one stays
-  excluded.
+  carrier's, on cellular) is otherwise reached through the tunnel. The
+  on-link subnets are read again on every network change, a new subnet on the
+  same network included, and the interface is rebuilt when they differ (see
+  [Network changes and overlap standby](#network-changes-and-overlap-standby)).
 - **Optional tunnel DNS, including split DNS (match domains)** — the same
   profile fields as iOS. Android has no per-domain DNS for VPNs, so match
   domains are implemented by an in-tunnel forwarder in the Rust core (see
@@ -53,6 +51,11 @@ In scope:
 - **In-place reconnect** — a lost session (server restart, heartbeat or idle
   timeout) is reconnected on the same interface, as in the Apple app; the
   app shows *Reconnecting…* meanwhile.
+- **Network changes and overlap standby** — the session rides through a
+  network change, and while a split-tunnel route overlaps the network the
+  device is on it stands by instead of routing it, as in the Apple app and the
+  desktop client (see
+  [Network changes and overlap standby](#network-changes-and-overlap-standby)).
 - **On-device testing** — developed and tested on an adb-connected arm64
   Android emulator (a `VpnService` cannot run on the JVM); the app's
   end-to-end suite drives it against throwaway servers.
@@ -60,8 +63,6 @@ In scope:
 Out of scope (by design):
 
 - **Play Store distribution**, Play signing, and Android TV/Auto form factors.
-- **Session migration across networks** — a network change disconnects; the
-  user reconnects on the new network. (The Apple app keeps the tunnel up.)
 
 ## How it reuses the core
 
@@ -206,27 +207,54 @@ conditional forwarding there (iOS via `NEDNSSettings`, desktop via OS resolver
 configuration, see [Split DNS](https://flexaccess.dev/ezvpn/cli#split-dns)), and nothing in the forwarder
 runs unless the object is present.
 
-## Network changes, secrets, local-network refusal
+## Network changes and overlap standby
 
-- **Network change → disconnect.** A `ConnectivityManager` callback records the
-  physical networks present at connect time; a new Wi-Fi/Ethernet network, or
-  the loss of a baseline network, tears the session down (cellular appearing
-  next to Wi-Fi, or a lingering cellular link dropping while Wi-Fi stays, is
-  ignored). The Apple app and the desktop client differ: they keep the tunnel
-  through a network change, and while the new network overlaps a split-tunnel
-  route they stand by (see
-  [Network overlap standby](Apple-App.md#network-overlap-standby) and
-  [Split-Tunnel Overlap Standby](Architecture.md#split-tunnel-overlap-standby-client))
-  instead of disconnecting.
-- **Split-tunnel overlap refusal.** Before connecting, the service enumerates
-  the on-link subnets of the current Wi-Fi/Ethernet networks and refuses to
-  start when a configured prefix overlaps one, where the Apple app and the
-  desktop client stand by (see *Split-Tunnel Overlap Standby* in
-  `docs/Architecture.md`). Full-tunnel routes (`/0`, `/1`) are exempt.
-- **Secrets.** The shared key list and each profile's own copy of its auth key
-  and relay token are AES-GCM-encrypted under an `AndroidKeyStore` key in a
-  private `SharedPreferences` file (the Keychain's counterpart). Public keys
-  are re-derived from the secret on load, never stored.
+The session rides through network changes and stands by on an overlap, as the
+Apple app ([Network overlap standby](Apple-App.md#network-overlap-standby)) and
+the desktop client
+([Split-Tunnel Overlap Standby](Architecture.md#split-tunnel-overlap-standby-client))
+do.
+
+- **Network changes keep the session.** A `ConnectivityManager` callback
+  reports every network that appears or goes away and every change to one's
+  link properties. A second after the last of a burst, the service tells the
+  core (`networkChanged`, which calls iroh's `Endpoint::network_change`:
+  Android gives native code no way to watch the networks, so iroh re-probes
+  its paths only when told) and re-plans the interface for the networks the
+  device is on now.
+- **Overlap standby.** After the handshake, and again on every network
+  change, the service checks the on-link subnets of the current
+  Wi-Fi/Ethernet networks against the configured prefixes of the families the
+  server assigned. While one overlaps, the session stands by: its interface
+  carries the session's addresses and MTU only, with no routes, no bypass and
+  no DNS, so the local network works normally. The app shows *Standby* in
+  yellow with the reason (`split-tunnel route <cidr> overlaps current network
+  <cidr> on <iface>`, the desktop and Apple wording). Once no route overlaps,
+  the full interface comes back. The QUIC session stays up throughout, so
+  resuming takes no handshake, and the core's in-place reconnect keeps
+  running on standby. A session that starts on an overlapping network, or
+  that the server makes reconnect afresh on one, comes up on standby.
+  Full-tunnel routes (`/0`, `/1`) are exempt.
+- **A new interface for each change.** Android changes a VPN interface's
+  routes only by `establish()`ing a new one, with a new fd (the old interface
+  is taken down). So standby, resume and a full tunnel's new on-link
+  exclusions each establish the new interface and move the running session
+  onto it with `swapTun`: the core swaps the TUN reader and writer under the
+  running loop (`TunSwaps` in `run_tunnel`), while the QUIC connection, its
+  streams and the inbound queue carry on. Packets in flight on the old
+  interface at the swap are lost, as on any route change.
+- **Split DNS connects afresh on new resolvers.** The in-tunnel forwarder
+  gets the underlying network's resolvers at connect. When a network change
+  brings other resolvers, the service connects afresh, holding the routes as
+  for a `reconfigure`, so that the forwarder gets the new ones. A profile
+  without match domains never does this.
+
+## Secrets
+
+The shared key list and each profile's own copy of its auth key
+and relay token are AES-GCM-encrypted under an `AndroidKeyStore` key in a
+private `SharedPreferences` file (the Keychain's counterpart). Public keys
+are re-derived from the secret on load, never stored.
 
 ## Building
 

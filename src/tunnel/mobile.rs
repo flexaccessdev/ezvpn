@@ -17,7 +17,7 @@
 //!   host routes (`/32` / `/128`) for the extension to apply as
 //!   `excludedRoutes` (`VpnService.Builder.excludeRoute` on Android). Private-scope server addresses
 //!   (RFC1918/ULA/link-local)
-//!   are never bypassed: the app refuses to start when a specific routed prefix
+//!   are never bypassed: the app stands by while a specific routed prefix
 //!   overlaps the local network, so they are unreachable off-tunnel inside one
 //!   (a full tunnel leaves the on-link subnet off the tunnel), and bypassing
 //!   them would blackhole tunnel destinations sharing the server's LAN address
@@ -43,8 +43,8 @@
 //!
 //! When the caller passes [`SessionEvents`] to `run` (the Apple extension
 //! and the Android service both do), a lost session is reconnected in place, like
-//! the desktop client's reconnect loop: same endpoint, same device id, same tun
-//! fd, retried with the desktop backoff until it succeeds or the caller stops
+//! the desktop client's reconnect loop: same endpoint, same device id, the
+//! current tun fd, retried with the desktop backoff until it succeeds or the caller stops
 //! the handle. If the server hands back different network parameters (a
 //! restarted server re-allocates addresses), the fd's interface settings no
 //! longer match, so `run` ends with [`VpnError::ServerConfigChanged`] and the
@@ -52,25 +52,27 @@
 
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::{Arc, Mutex};
 
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId};
 use rand::RngExt;
+use tokio::sync::Notify;
 
 use crate::auth::{ClientKey, Fingerprint};
 use crate::config::VPN_MTU;
 use crate::error::{VpnError, VpnResult};
+use crate::ffi_common::lock_ignoring_poison;
 use crate::net::device::TunDevice;
 use crate::transport::endpoint::{
     PendingCloses, RelayConfig, close_and_finish, close_failed_start, connect_with_timeout,
     create_client_endpoint,
 };
 use crate::tunnel::client::{
-    HandshakeKeys, ServerInfo, calculate_backoff, collect_local_iroh_udp_ports, collect_relay_ips,
-    overlapping_underlay_excludes, perform_handshake, run_tunnel,
+    HandshakeKeys, ServerInfo, TunSwaps, calculate_backoff, collect_local_iroh_udp_ports,
+    collect_relay_ips, overlapping_underlay_excludes, perform_handshake, run_tunnel,
 };
 use crate::tunnel::dns_proxy::DnsProxyConfig;
 
@@ -307,6 +309,11 @@ impl MobileSession {
     /// (peer close, heartbeat or idle timeout, or a fatal I/O error). Consumes
     /// the session.
     ///
+    /// Each fd put in `tun_fds` replaces the one in use, on the running
+    /// session and for every reconnect after it (the Android service
+    /// establishes a new interface to change its routes). A replacement that
+    /// cannot be wrapped ends the session with that error.
+    ///
     /// With `events`, a recoverable loss is reconnected in place instead (see
     /// the module docs), reporting progress through `events`; `run` then ends
     /// only on a non-recoverable error — including
@@ -319,15 +326,26 @@ impl MobileSession {
     /// Overlapping server underlay addresses are instead excluded statically, up
     /// front, by the extension's `NEPacketTunnelNetworkSettings` (computed in
     /// [`Self::connect`], see module docs).
-    pub async fn run(self, tun_fd: RawFd, events: Option<SessionEvents>) -> VpnResult<()> {
+    pub async fn run(
+        self,
+        tun_fd: OwnedFd,
+        events: Option<SessionEvents>,
+        tun_fds: Option<TunFdSlot>,
+    ) -> VpnResult<()> {
         let applied = self.link.network_config();
         let local_iroh_udp_ports: Arc<HashSet<u16>> =
             Arc::new(collect_local_iroh_udp_ports(&self.endpoint));
         let mut link = self.link;
+        let mut tun_fd = tun_fd;
         loop {
-            // `run_tunnel` consumes the device; wrap a fresh dup of the same fd
-            // for each session.
-            let tun = TunDevice::from_raw_fd(tun_fd, VPN_MTU)?;
+            // A replacement handed over while no tunnel ran (between
+            // reconnect attempts): the newest wins.
+            if let Some(fd) = tun_fds.as_ref().and_then(TunFdSlot::take) {
+                tun_fd = fd;
+            }
+            // `run_tunnel` consumes the device; wrap a fresh dup of the
+            // current fd for each session.
+            let tun = TunDevice::from_raw_fd(tun_fd.as_raw_fd(), VPN_MTU)?;
             let dns_proxy = self
                 .dns_proxy
                 .as_ref()
@@ -336,7 +354,9 @@ impl MobileSession {
                 .map_err(|e| {
                     VpnError::tun_device_with_source("Failed to dup the DNS proxy sockets", e)
                 })?;
-            let lost = match run_tunnel(
+            let (swapper, swaps) = TunSwaps::channel();
+            let connection = link.connection.clone();
+            let tunnel = run_tunnel(
                 tun,
                 link.connection,
                 link.data_send,
@@ -345,9 +365,37 @@ impl MobileSession {
                 None,
                 local_iroh_udp_ports.clone(),
                 dns_proxy,
-            )
-            .await
-            {
+                tun_fds.is_some().then_some(swaps),
+            );
+            tokio::pin!(tunnel);
+            // A replacement that could not be wrapped: the session is closed
+            // and this error returned instead of the loss the close causes.
+            let mut swap_error: Option<VpnError> = None;
+            let result = loop {
+                // Polled to completion, never dropped early: `run_tunnel`
+                // aborts its spawned tasks only on its own exit.
+                let fd = tokio::select! {
+                    result = &mut tunnel => break result,
+                    fd = next_fd(tun_fds.as_ref()), if swap_error.is_none() => fd,
+                };
+                match TunDevice::from_raw_fd(fd.as_raw_fd(), VPN_MTU)
+                    .and_then(|device| swapper.swap(device))
+                {
+                    Ok(_) => {
+                        log::info!("Tunnel moved to a new tun fd");
+                        tun_fd = fd;
+                    }
+                    Err(e) => {
+                        log::error!("Cannot move the tunnel to the new tun fd: {e}");
+                        connection.close(0u32.into(), b"client tun swap failed");
+                        swap_error = Some(e);
+                    }
+                }
+            };
+            if let Some(e) = swap_error {
+                return Err(e);
+            }
+            let lost = match result {
                 Ok(()) => return Ok(()),
                 Err(e) => e,
             };
@@ -410,6 +458,46 @@ impl MobileSession {
     /// before [`Self::run`] (or to force teardown).
     pub async fn close(self) {
         close_and_finish(&self.endpoint, &self.closes).await;
+    }
+}
+
+/// The newest replacement tun fd for [`MobileSession::run`], not yet taken.
+/// Putting one closes any it replaces, so fds handed over faster than the
+/// loop takes them (interfaces rebuilt during a reconnect's backoff) never
+/// pile up.
+#[derive(Clone, Default)]
+pub struct TunFdSlot(Arc<(Mutex<Option<OwnedFd>>, Notify)>);
+
+impl TunFdSlot {
+    /// Hand over `fd`, closing a replacement still waiting.
+    pub fn put(&self, fd: OwnedFd) {
+        let old = lock_ignoring_poison(&self.0.0).replace(fd);
+        drop(old);
+        self.0.1.notify_one();
+    }
+
+    fn take(&self) -> Option<OwnedFd> {
+        lock_ignoring_poison(&self.0.0).take()
+    }
+
+    /// Wait for the next replacement. `notify_one` keeps a permit when no one
+    /// waits, so one put between the `take` and the wait is not missed.
+    async fn next(&self) -> OwnedFd {
+        loop {
+            if let Some(fd) = self.take() {
+                return fd;
+            }
+            self.0.1.notified().await;
+        }
+    }
+}
+
+/// The next replacement fd; pending forever without a slot, so a `select!`
+/// branch on it never fires then.
+async fn next_fd(fds: Option<&TunFdSlot>) -> OwnedFd {
+    match fds {
+        Some(slot) => slot.next().await,
+        None => std::future::pending().await,
     }
 }
 

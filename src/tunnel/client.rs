@@ -26,8 +26,8 @@ use crate::config::VpnClientConfig;
 use crate::control::{ClientConnectedInfo, ClientStatusHandle};
 use crate::error::{VpnError, VpnResult};
 use crate::net::device::{
-    BypassRouteGuard, Route6Guard, RouteGuard, TunConfig, TunDevice, UnderlayGateway,
-    add_bypass_route, add_routes, add_routes6_with_src, query_default_gateway,
+    BypassRouteGuard, Route6Guard, RouteGuard, TunConfig, TunDevice, TunReader, TunWriter,
+    UnderlayGateway, add_bypass_route, add_routes, add_routes6_with_src, query_default_gateway,
 };
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::net::local_networks::{
@@ -577,6 +577,7 @@ impl VpnClient {
             server_addr_tx,
             local_iroh_udp_ports,
             None,
+            None,
         );
         tokio::pin!(tunnel);
         let result = loop {
@@ -994,6 +995,49 @@ async fn exchange_handshake(
     ))
 }
 
+/// Replacement TUN halves for a running [`run_tunnel`]: the newest reader and
+/// writer sent take over from the ones in use, while the connection, its
+/// streams and the inbound queue carry on. The Android service needs this: it
+/// changes the interface's routes (overlap standby, a full tunnel's local
+/// exclusions) only by establishing a new interface, with a new fd. Packets
+/// in flight on the old device at the swap are lost, as on any route change.
+pub(crate) struct TunSwaps {
+    readers: mpsc::UnboundedReceiver<TunReader>,
+    writers: mpsc::UnboundedReceiver<TunWriter>,
+}
+
+/// The sending side of [`TunSwaps`].
+#[cfg(any(target_os = "ios", target_os = "macos", target_os = "android"))]
+pub(crate) struct TunSwapSender {
+    readers: mpsc::UnboundedSender<TunReader>,
+    writers: mpsc::UnboundedSender<TunWriter>,
+}
+
+#[cfg(any(target_os = "ios", target_os = "macos", target_os = "android"))]
+impl TunSwaps {
+    pub(crate) fn channel() -> (TunSwapSender, TunSwaps) {
+        let (readers_tx, readers) = mpsc::unbounded_channel();
+        let (writers_tx, writers) = mpsc::unbounded_channel();
+        (
+            TunSwapSender {
+                readers: readers_tx,
+                writers: writers_tx,
+            },
+            TunSwaps { readers, writers },
+        )
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "macos", target_os = "android"))]
+impl TunSwapSender {
+    /// Hand `device` to the running tunnel. False once that tunnel has ended
+    /// (its receivers are gone), in which case `device` is dropped.
+    pub(crate) fn swap(&self, device: TunDevice) -> VpnResult<bool> {
+        let (reader, writer) = device.split()?;
+        Ok(self.readers.send(reader).is_ok() && self.writers.send(writer).is_ok())
+    }
+}
+
 /// Run the VPN packet processing loop over the iroh QUIC connection.
 ///
 /// Each IP packet maps directly to one unreliable QUIC datagram (see
@@ -1009,6 +1053,10 @@ async fn exchange_handshake(
 /// ([`crate::tunnel::dns_proxy`]): packets to its proxy address are diverted
 /// from the outbound path to the forwarder task, whose replies enter the TUN
 /// writer channel like inbound packets. Every other caller passes `None`.
+///
+/// `tun_swaps` lets the caller move the tunnel onto another TUN device while
+/// the connection and its streams carry on (see [`TunSwaps`]); only the
+/// mobile session passes it.
 #[allow(clippy::too_many_arguments)] // one optional hook per platform concern; a struct would only rename them
 pub(crate) async fn run_tunnel(
     tun_device: TunDevice,
@@ -1019,16 +1067,20 @@ pub(crate) async fn run_tunnel(
     server_addr_tx: Option<mpsc::Sender<HashSet<IpAddr>>>,
     local_iroh_udp_ports: Arc<HashSet<u16>>,
     dns_proxy: Option<DnsProxyConfig>,
+    tun_swaps: Option<TunSwaps>,
 ) -> VpnResult<()> {
     // Split TUN device. This is the last point setup can return early, so the
     // bypass guard stays armed across it; once the split succeeds we disarm it
     // into a bare handle that the cleanup path below aborts when the VPN ends.
-    let (mut tun_reader, mut tun_writer) = tun_device.split()?;
+    let (tun_reader, tun_writer) = tun_device.split()?;
     crate::transport::paths::spawn_path_stats_logger(connection.clone(), "client");
     let bypass_route_task = bypass_route_guard.map(AbortOnDropTask::disarm);
     let local_gso_enabled = tun_reader.offload_status().enabled;
     debug_assert_eq!(local_gso_enabled, tun_writer.offload_status().enabled);
-    let buffer_size = tun_reader.buffer_size();
+    let (reader_swaps, writer_swaps) = match tun_swaps {
+        Some(TunSwaps { readers, writers }) => (Some(readers), Some(writers)),
+        None => (None, None),
+    };
 
     // IP packets ride datagrams; the client writes only heartbeat `Ping`s on
     // the stream (heartbeat task below), and the control task hands it each
@@ -1051,192 +1103,63 @@ pub(crate) async fn run_tunnel(
         None => (None, None),
     };
 
-    // Spawn outbound task (TUN -> unreliable QUIC datagrams). Each TUN packet
-    // maps to one datagram; an offload super-frame is software-segmented into
-    // per-MSS packets, each its own datagram. Returns a disconnect reason on a
-    // fatal TUN error (connection loss is caught by the liveness task).
+    // Spawn outbound task (TUN -> unreliable QUIC datagrams, see
+    // `pump_tun_outbound`), moving to each replacement reader the caller
+    // swaps in. Returns a disconnect reason on a fatal TUN error (connection
+    // loss is caught by the liveness task).
     let conn_out = connection.clone();
     let local_iroh_udp_ports_out = local_iroh_udp_ports.clone();
     let mut outbound_handle: tokio::task::JoinHandle<Option<String>> = tokio::spawn(async move {
-        let mut read_storage = uninitialized_vec(buffer_size);
-        // Arena that per-datagram `Bytes` are split off, amortizing allocations
-        // across packets; scratch for software-segmenting offload super-frames.
-        let mut arena = BytesMut::with_capacity(FRAME_ARENA_CHUNK);
-        let mut seg_scratch: Vec<u8> = Vec::new();
-        let mut pending: Vec<Bytes> = Vec::new();
-        let mut dropped_too_large: u64 = 0;
-        let mut warned_too_large = false;
-        // Persistent ReadBuf: tracks the initialized region across iterations so
-        // the TUN reader only zeroes the buffer once instead of on every read.
-        let mut packet_buf = ReadBuf::uninit(&mut read_storage);
-        // Byte-rate gate for polling between batches (see TUN_DRAIN_SPIN).
-        let mut window_start = std::time::Instant::now();
-        let mut window_bytes: u64 = 0;
-        let mut spin = Duration::ZERO;
+        let mut tun_reader = tun_reader;
+        let mut swaps = reader_swaps;
         loop {
-            // Block for one packet, then drain what the TUN already has queued
-            // (up to DATAGRAM_SEND_BATCH datagrams) and send it all as one
-            // batch. See DATAGRAM_SEND_BATCH for why one lock per batch matters.
-            packet_buf.clear();
-            if let Err(e) = tun_reader.read_buf(&mut packet_buf).await {
-                return Some(tun_read_failed(&e, dropped_too_large));
-            }
-            if packet_buf.filled().is_empty() {
-                continue;
-            }
-            // Takes the connection lock: once per batch, not per packet.
-            let max_size = conn_out.max_datagram_size();
-            let mut outcome = DatagramSendOutcome::default();
-            // Polling between packets is what keeps the reader awake, but a
-            // trickle arriving just inside each budget must not hold the batch
-            // open for 64 budgets: TUN_DRAIN_BATCH_MAX caps the batch's age.
-            let batch_start = std::time::Instant::now();
-            let mut reads = 0usize;
-            loop {
-                reads += 1;
-                window_bytes += packet_buf.filled().len() as u64;
-                match tun_reader.split_frame(packet_buf.filled()) {
-                    Ok((offload, packet)) => {
-                        if packet_has_local_iroh_udp_port(packet, &local_iroh_udp_ports_out) {
-                            log::debug!(
-                                "Dropped self-encapsulated iroh UDP packet from TUN ({} bytes)",
-                                packet_buf.filled().len()
-                            );
-                        } else if let Some(intercept) = &dns_intercept
-                            && intercept.wants(packet)
-                        {
-                            intercept.capture(packet);
-                        } else {
-                            prepare_ip_datagrams(
-                                max_size,
-                                &mut arena,
-                                &mut seg_scratch,
-                                &mut pending,
-                                offload.as_ref(),
-                                packet,
-                                &mut outcome,
-                            );
-                        }
-                    }
-                    Err(e) => log::warn!("Failed to parse TUN frame: {}", e),
+            let pump = pump_tun_outbound(
+                &mut tun_reader,
+                &conn_out,
+                &local_iroh_udp_ports_out,
+                dns_intercept.as_ref(),
+            );
+            let Some(rx) = swaps.as_mut() else {
+                return pump.await;
+            };
+            // `biased`: a waiting replacement is taken before the old reader
+            // is polled again, and the newest of several wins.
+            let next = tokio::select! {
+                biased;
+                next = rx.recv() => next,
+                reason = pump => return reason,
+            };
+            match next {
+                Some(reader) => {
+                    log::info!("TUN reader replaced");
+                    tun_reader = reader;
                 }
-                // Bound on reads, not on `pending`: filtered, intercepted,
-                // malformed and oversized packets add nothing to it, and a
-                // TUN that stays readable must not keep this task from
-                // yielding.
-                if reads >= DATAGRAM_SEND_BATCH {
-                    break;
-                }
-                packet_buf.clear();
-                let budget = spin.min(TUN_DRAIN_BATCH_MAX.saturating_sub(batch_start.elapsed()));
-                match tun_reader.try_read_buf_within(&mut packet_buf, budget) {
-                    // The TUN is drained: send what we have.
-                    None => break,
-                    Some(Ok(())) if packet_buf.filled().is_empty() => break,
-                    Some(Ok(())) => {}
-                    Some(Err(e)) => return Some(tun_read_failed(&e, dropped_too_large)),
-                }
-            }
-            if !pending.is_empty() {
-                // A terminal error is already counted in `outcome`; the
-                // connection's liveness is watched elsewhere.
-                let _ = send_datagram_batch(&conn_out, &pending, &mut outcome).await;
-                pending.clear();
-            }
-            let elapsed = window_start.elapsed();
-            if elapsed >= TUN_SPIN_RATE_WINDOW {
-                let rate = window_bytes * 1000 / (elapsed.as_millis() as u64).max(1);
-                spin = if rate >= TUN_SPIN_MIN_RATE {
-                    TUN_DRAIN_SPIN
-                } else {
-                    Duration::ZERO
-                };
-                window_start = std::time::Instant::now();
-                window_bytes = 0;
-            }
-            if outcome.dropped_too_large > 0 {
-                dropped_too_large += outcome.dropped_too_large;
-                if !warned_too_large {
-                    warned_too_large = true;
-                    log::warn!(
-                        "Dropping packet(s) exceeding the current QUIC datagram size \
-                         (the discovered path MTU is too small); the inner flow \
-                         adapts. Further such drops are counted silently."
-                    );
-                }
+                None => swaps = None,
             }
         }
     });
 
-    // Spawn dedicated TUN writer task. Batched channel receives reduce
-    // task wakeups; write_batch coalesces consecutive same-flow TCP
-    // segments into GSO super-frames on Linux, and otherwise issues one
-    // TUN write per packet (utun/wintun have no batching API).
+    // Spawn dedicated TUN writer task (see `pump_tun_writes`), moving to each
+    // replacement writer the caller swaps in; the channel stays.
     let mut tun_writer_handle: tokio::task::JoinHandle<Option<String>> = tokio::spawn(async move {
-        const MAX_TUN_WRITE_FAILURES: u32 = 10;
-        let mut consecutive_tun_failures = 0u32;
-        // Track a write result; returns the disconnect reason once too
-        // many consecutive writes have failed.
-        let mut note_write_result = |result: VpnResult<()>| -> Option<String> {
-            match result {
-                Ok(()) => {
-                    consecutive_tun_failures = 0;
-                    None
-                }
-                Err(e) => {
-                    consecutive_tun_failures += 1;
-                    if consecutive_tun_failures >= MAX_TUN_WRITE_FAILURES {
-                        log::error!(
-                            "Too many consecutive TUN write failures ({}), disconnecting: {}",
-                            consecutive_tun_failures,
-                            e
-                        );
-                        return Some(format!("TUN write failures exceeded: {}", e));
-                    }
-                    log::warn!(
-                        "Failed to write to TUN ({}/{}): {}",
-                        consecutive_tun_failures,
-                        MAX_TUN_WRITE_FAILURES,
-                        e
-                    );
-                    None
-                }
-            }
-        };
-        let mut batch: Vec<InboundTunWrite> = Vec::with_capacity(WRITE_BATCH_SIZE);
-        // Run buffer of consecutive metadata-less packets, flushed
-        // through write_batch so same-flow TCP segments coalesce into
-        // GSO super-frames on Linux (one TUN write instead of N).
-        let mut plain_run: Vec<Bytes> = Vec::with_capacity(WRITE_BATCH_SIZE);
+        let mut tun_writer = tun_writer;
+        let mut swaps = writer_swaps;
         loop {
-            let count = tun_write_rx.recv_many(&mut batch, WRITE_BATCH_SIZE).await;
-            if count == 0 {
-                log::trace!("TUN writer task exiting");
-                return None;
-            }
-            for req in batch.drain(..) {
-                let Some(meta) = req.offload else {
-                    plain_run.push(req.packet);
-                    continue;
-                };
-                if !plain_run.is_empty() {
-                    let result = tun_writer.write_batch(&plain_run).await;
-                    plain_run.clear();
-                    if let Some(reason) = note_write_result(result) {
-                        return Some(reason);
-                    }
+            let pump = pump_tun_writes(&mut tun_writer, &mut tun_write_rx);
+            let Some(rx) = swaps.as_mut() else {
+                return pump.await;
+            };
+            let next = tokio::select! {
+                biased;
+                next = rx.recv() => next,
+                reason = pump => return reason,
+            };
+            match next {
+                Some(writer) => {
+                    log::info!("TUN writer replaced");
+                    tun_writer = writer;
                 }
-                let result = tun_writer.write_packet(Some(&meta), &req.packet).await;
-                if let Some(reason) = note_write_result(result) {
-                    return Some(reason);
-                }
-            }
-            if !plain_run.is_empty() {
-                let result = tun_writer.write_batch(&plain_run).await;
-                plain_run.clear();
-                if let Some(reason) = note_write_result(result) {
-                    return Some(reason);
-                }
+                None => swaps = None,
             }
         }
     });
@@ -1419,6 +1342,205 @@ pub(crate) async fn run_tunnel(
 
     // Any task ending means connection is lost
     Err(VpnError::ConnectionLost(reason))
+}
+/// The outbound half of [`run_tunnel`] (TUN -> unreliable QUIC datagrams)
+/// over one TUN reader, until a fatal TUN error, whose disconnect reason it
+/// returns. Each TUN packet maps to one datagram; an offload super-frame is
+/// software-segmented into per-MSS packets, each its own datagram. Dropping
+/// it mid-batch (a TUN swap) loses at most the batch being built.
+async fn pump_tun_outbound(
+    tun_reader: &mut TunReader,
+    conn: &Connection,
+    local_iroh_udp_ports: &HashSet<u16>,
+    dns_intercept: Option<&dns_proxy::DnsIntercept>,
+) -> Option<String> {
+    let mut read_storage = uninitialized_vec(tun_reader.buffer_size());
+    // Arena that per-datagram `Bytes` are split off, amortizing allocations
+    // across packets; scratch for software-segmenting offload super-frames.
+    let mut arena = BytesMut::with_capacity(FRAME_ARENA_CHUNK);
+    let mut seg_scratch: Vec<u8> = Vec::new();
+    let mut pending: Vec<Bytes> = Vec::new();
+    let mut dropped_too_large: u64 = 0;
+    let mut warned_too_large = false;
+    // Persistent ReadBuf: tracks the initialized region across iterations so
+    // the TUN reader only zeroes the buffer once instead of on every read.
+    let mut packet_buf = ReadBuf::uninit(&mut read_storage);
+    // Byte-rate gate for polling between batches (see TUN_DRAIN_SPIN).
+    let mut window_start = std::time::Instant::now();
+    let mut window_bytes: u64 = 0;
+    let mut spin = Duration::ZERO;
+    loop {
+        // Block for one packet, then drain what the TUN already has queued
+        // (up to DATAGRAM_SEND_BATCH datagrams) and send it all as one
+        // batch. See DATAGRAM_SEND_BATCH for why one lock per batch matters.
+        packet_buf.clear();
+        if let Err(e) = tun_reader.read_buf(&mut packet_buf).await {
+            return Some(tun_read_failed(&e, dropped_too_large));
+        }
+        if packet_buf.filled().is_empty() {
+            continue;
+        }
+        // Takes the connection lock: once per batch, not per packet.
+        let max_size = conn.max_datagram_size();
+        let mut outcome = DatagramSendOutcome::default();
+        // Polling between packets is what keeps the reader awake, but a
+        // trickle arriving just inside each budget must not hold the batch
+        // open for 64 budgets: TUN_DRAIN_BATCH_MAX caps the batch's age.
+        let batch_start = std::time::Instant::now();
+        let mut reads = 0usize;
+        loop {
+            reads += 1;
+            window_bytes += packet_buf.filled().len() as u64;
+            match tun_reader.split_frame(packet_buf.filled()) {
+                Ok((offload, packet)) => {
+                    if packet_has_local_iroh_udp_port(packet, local_iroh_udp_ports) {
+                        log::debug!(
+                            "Dropped self-encapsulated iroh UDP packet from TUN ({} bytes)",
+                            packet_buf.filled().len()
+                        );
+                    } else if let Some(intercept) = dns_intercept
+                        && intercept.wants(packet)
+                    {
+                        intercept.capture(packet);
+                    } else {
+                        prepare_ip_datagrams(
+                            max_size,
+                            &mut arena,
+                            &mut seg_scratch,
+                            &mut pending,
+                            offload.as_ref(),
+                            packet,
+                            &mut outcome,
+                        );
+                    }
+                }
+                Err(e) => log::warn!("Failed to parse TUN frame: {}", e),
+            }
+            // Bound on reads, not on `pending`: filtered, intercepted,
+            // malformed and oversized packets add nothing to it, and a
+            // TUN that stays readable must not keep this task from
+            // yielding.
+            if reads >= DATAGRAM_SEND_BATCH {
+                break;
+            }
+            packet_buf.clear();
+            let budget = spin.min(TUN_DRAIN_BATCH_MAX.saturating_sub(batch_start.elapsed()));
+            match tun_reader.try_read_buf_within(&mut packet_buf, budget) {
+                // The TUN is drained: send what we have.
+                None => break,
+                Some(Ok(())) if packet_buf.filled().is_empty() => break,
+                Some(Ok(())) => {}
+                Some(Err(e)) => return Some(tun_read_failed(&e, dropped_too_large)),
+            }
+        }
+        if !pending.is_empty() {
+            // A terminal error is already counted in `outcome`; the
+            // connection's liveness is watched elsewhere.
+            let _ = send_datagram_batch(conn, &pending, &mut outcome).await;
+            pending.clear();
+        }
+        let elapsed = window_start.elapsed();
+        if elapsed >= TUN_SPIN_RATE_WINDOW {
+            let rate = window_bytes * 1000 / (elapsed.as_millis() as u64).max(1);
+            spin = if rate >= TUN_SPIN_MIN_RATE {
+                TUN_DRAIN_SPIN
+            } else {
+                Duration::ZERO
+            };
+            window_start = std::time::Instant::now();
+            window_bytes = 0;
+        }
+        if outcome.dropped_too_large > 0 {
+            dropped_too_large += outcome.dropped_too_large;
+            if !warned_too_large {
+                warned_too_large = true;
+                log::warn!(
+                    "Dropping packet(s) exceeding the current QUIC datagram size \
+                     (the discovered path MTU is too small); the inner flow \
+                     adapts. Further such drops are counted silently."
+                );
+            }
+        }
+    }
+}
+
+/// The TUN writer half of [`run_tunnel`] over one TUN writer: drains `rx`
+/// until it closes, or returns the disconnect reason once too many
+/// consecutive writes have failed. Batched channel receives reduce task
+/// wakeups; `write_batch` coalesces consecutive same-flow TCP segments into
+/// GSO super-frames on Linux, and otherwise issues one TUN write per packet
+/// (utun/wintun have no batching API). `recv_many` is cancel-safe, so a TUN
+/// swap that drops this mid-receive loses nothing still queued.
+async fn pump_tun_writes(
+    tun_writer: &mut TunWriter,
+    rx: &mut mpsc::Receiver<InboundTunWrite>,
+) -> Option<String> {
+    const MAX_TUN_WRITE_FAILURES: u32 = 10;
+    let mut consecutive_tun_failures = 0u32;
+    // Track a write result; returns the disconnect reason once too
+    // many consecutive writes have failed.
+    let mut note_write_result = |result: VpnResult<()>| -> Option<String> {
+        match result {
+            Ok(()) => {
+                consecutive_tun_failures = 0;
+                None
+            }
+            Err(e) => {
+                consecutive_tun_failures += 1;
+                if consecutive_tun_failures >= MAX_TUN_WRITE_FAILURES {
+                    log::error!(
+                        "Too many consecutive TUN write failures ({}), disconnecting: {}",
+                        consecutive_tun_failures,
+                        e
+                    );
+                    return Some(format!("TUN write failures exceeded: {}", e));
+                }
+                log::warn!(
+                    "Failed to write to TUN ({}/{}): {}",
+                    consecutive_tun_failures,
+                    MAX_TUN_WRITE_FAILURES,
+                    e
+                );
+                None
+            }
+        }
+    };
+    let mut batch: Vec<InboundTunWrite> = Vec::with_capacity(WRITE_BATCH_SIZE);
+    // Run buffer of consecutive metadata-less packets, flushed
+    // through write_batch so same-flow TCP segments coalesce into
+    // GSO super-frames on Linux (one TUN write instead of N).
+    let mut plain_run: Vec<Bytes> = Vec::with_capacity(WRITE_BATCH_SIZE);
+    loop {
+        let count = rx.recv_many(&mut batch, WRITE_BATCH_SIZE).await;
+        if count == 0 {
+            log::trace!("TUN writer task exiting");
+            return None;
+        }
+        for req in batch.drain(..) {
+            let Some(meta) = req.offload else {
+                plain_run.push(req.packet);
+                continue;
+            };
+            if !plain_run.is_empty() {
+                let result = tun_writer.write_batch(&plain_run).await;
+                plain_run.clear();
+                if let Some(reason) = note_write_result(result) {
+                    return Some(reason);
+                }
+            }
+            let result = tun_writer.write_packet(Some(&meta), &req.packet).await;
+            if let Some(reason) = note_write_result(result) {
+                return Some(reason);
+            }
+        }
+        if !plain_run.is_empty() {
+            let result = tun_writer.write_batch(&plain_run).await;
+            plain_run.clear();
+            if let Some(reason) = note_write_result(result) {
+                return Some(reason);
+            }
+        }
+    }
 }
 
 /// Send a `Ping` every [`HEARTBEAT_INTERVAL`] and return the disconnect reason
