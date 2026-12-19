@@ -39,4 +39,7 @@ auto-start service per active tunnel on Windows.
 
 Both rely on a first connect that waits out a server that is not up yet (the
 OS starts the tunnel at boot, when the server may still be down), which the
-mobile session now does.
+mobile session now does. A start at boot can also come before any network is
+up, which today fails the endpoint's start at once (see "Reconnect policy" in
+[Architecture.md](Architecture.md)): coming back on at boot also needs to
+wait for a network first.

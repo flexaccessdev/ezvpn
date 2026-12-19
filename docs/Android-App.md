@@ -216,6 +216,13 @@ the desktop client
 ([Split-Tunnel Overlap Standby](Architecture.md#split-tunnel-overlap-standby-client))
 do.
 
+- **A network change during a connect starts it again.** A connect still
+  waiting for the server took the networks as they were when it began (its
+  endpoint, and for a connect afresh the held interface's resolvers), and
+  `networkChanged` needs a running handle. So a change of the underlying
+  networks meanwhile (compared with a snapshot from the connect's start,
+  since registering the callback reports the current networks too) cancels
+  the connect and begins it again.
 - **Network changes keep the session.** A `ConnectivityManager` callback
   reports every network that appears or goes away and every change to one's
   link properties. A second after the last of a burst, the service tells the
