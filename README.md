@@ -82,8 +82,8 @@ What it deliberately is not:
   Android forwards DNS in-tunnel because the platform has no per-domain DNS for
   VPNs at all.
 
-The CLI, the Windows app and the Apple app support experimental full-tunnel
-routing (`0.0.0.0/0` and `::/0`).
+The CLI, the Windows app, the Apple app and the Android app support
+experimental full-tunnel routing (`0.0.0.0/0` and `::/0`).
 
 ## Deployment Model
 
