@@ -57,8 +57,10 @@ on purpose. Some examples, not a complete list:
   over the LAN; the desktop client and the macOS app do not manage DNS.
 - An address family left unrouted, or one the server does not assign, goes out
   directly.
-- There is no kill switch: TUN and routes are torn down when a session ends,
-  so traffic goes direct while the client reconnects and after it stops.
+- There is no kill switch: the desktop client tears TUN and routes down when a
+  session ends, so traffic goes direct while it reconnects and after it stops.
+  The mobile session reconnects in place, keeping the apps' tunnel up
+  meanwhile.
 
 The user-facing version is
 [Full tunnel does not hide you](https://flexaccess.dev/ezvpn/cli#not-anonymity).

@@ -63,8 +63,8 @@ What it deliberately is not:
   infrastructure, relay operators can observe connection metadata. The VPN
   payload stays end-to-end encrypted over QUIC/TLS 1.3. A full tunnel does not
   hide you either: relay and server addresses, the local network and any
-  address family left unrouted go around the tunnel, and nothing blocks traffic
-  while it reconnects. These are examples only; see
+  address family left unrouted go around the tunnel, and nothing blocks
+  traffic once the tunnel is torn down. These are examples only; see
   [Full tunnel does not hide you](https://flexaccess.dev/ezvpn/cli#not-anonymity).
 - **Not tuned for a tunnel that stays on a relay.** The direct path comes
   first: it is the one `ezvpn` is built and measured for, and a relay is the
