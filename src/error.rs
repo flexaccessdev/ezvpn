@@ -80,6 +80,11 @@ pub enum VpnError {
     /// Server's VPN network configuration changed across a reconnect.
     #[error("Server VPN configuration changed: {0}")]
     ServerConfigChanged(String),
+
+    /// The caller stopped a connect still in progress (the mobile session's
+    /// [`crate::tunnel::mobile::ConnectCancel`]).
+    #[error("Connect cancelled")]
+    Cancelled,
 }
 
 impl VpnError {

@@ -5,9 +5,10 @@
 //! The extension links `libezvpn.a` and drives the tunnel in three calls:
 //!
 //! 1. [`ezvpn_connect`] — parse the JSON config, create an iroh endpoint,
-//!    connect, and handshake. Returns an opaque handle and writes the assigned
-//!    network config (IPv4 and/or IPv6, as JSON) to the caller's buffer so the
-//!    extension can build `NEPacketTunnelNetworkSettings`.
+//!    connect, and handshake, retrying while the server is unreachable until
+//!    [`ezvpn_connect_cancel`] ends it. Returns an opaque handle and writes
+//!    the assigned network config (IPv4 and/or IPv6, as JSON) to the caller's
+//!    buffer so the extension can build `NEPacketTunnelNetworkSettings`.
 //! 2. [`ezvpn_run`] — hand back the tun fd (obtained after applying the
 //!    network settings); spawns the data-stream loop on the embedded runtime.
 //!    Its optional exit callback reports a loop that ends on its own (server
@@ -92,7 +93,9 @@ use crate::ffi_common::{EventTarget, EzvpnEventCallback, lock_ignoring_poison, w
 use crate::transport::endpoint::{PendingCloses, RelayConfig, close_and_finish};
 use crate::transport::paths::connection_snapshot;
 use crate::tunnel::dns_proxy::DnsProxyConfig;
-use crate::tunnel::mobile::{MobileConfig, MobileSession, SessionEvent, SessionEvents};
+use crate::tunnel::mobile::{
+    ConnectCancel, MobileConfig, MobileSession, SessionEvent, SessionEvents,
+};
 
 /// Callback run on the embedded runtime when the data loop started by
 /// [`EzvpnHandle::run`] ends on its own (peer close, idle timeout, fatal I/O
@@ -393,7 +396,54 @@ pub unsafe extern "C" fn ezvpn_client_public_key_id(
     }
 }
 
+/// Opaque cancel for an [`ezvpn_connect`] in progress. Made by
+/// [`ezvpn_connect_cancel_new`], freed by [`ezvpn_connect_cancel_free`].
+pub struct EzvpnConnectCancel(ConnectCancel);
+
+/// A cancel to pass to [`ezvpn_connect`]. Free it with
+/// [`ezvpn_connect_cancel_free`] once that connect has returned.
+#[unsafe(no_mangle)]
+pub extern "C" fn ezvpn_connect_cancel_new() -> *mut EzvpnConnectCancel {
+    Box::into_raw(Box::new(EzvpnConnectCancel(ConnectCancel::default())))
+}
+
+/// End the [`ezvpn_connect`] given `cancel`: its backoff wait or the attempt
+/// in flight; it then returns null with "Connect cancelled". Callable from
+/// any thread while that connect blocks, and more than once. Null is a no-op.
+///
+/// # Safety
+/// `cancel` must be null or a pointer from [`ezvpn_connect_cancel_new`] not
+/// yet passed to [`ezvpn_connect_cancel_free`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ezvpn_connect_cancel(cancel: *const EzvpnConnectCancel) {
+    // SAFETY: the caller guarantees `cancel` is null or live.
+    if let Some(cancel) = unsafe { cancel.as_ref() } {
+        cancel.0.cancel();
+    }
+}
+
+/// Free a cancel. Null is a no-op.
+///
+/// # Safety
+/// `cancel` must be null or a pointer from [`ezvpn_connect_cancel_new`], freed
+/// once, after the [`ezvpn_connect`] it was given to has returned and no
+/// [`ezvpn_connect_cancel`] on it is still running.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ezvpn_connect_cancel_free(cancel: *mut EzvpnConnectCancel) {
+    if !cancel.is_null() {
+        // SAFETY: the caller guarantees ownership and no other use.
+        drop(unsafe { Box::from_raw(cancel) });
+    }
+}
+
 /// Connect to the server and perform the handshake.
+///
+/// Once the endpoint is up, a recoverable failure (the server down or not up
+/// yet) is retried with the desktop backoff, so this blocks until the connect
+/// succeeds, fails for good (a refused key, a bad config), or `cancel` (may
+/// be null: nothing can end the retries then) is cancelled. An endpoint that
+/// cannot start (no network, no relay reachable) fails at once, as on the
+/// desktop.
 ///
 /// Returns a non-null handle on success and writes the network-config JSON to
 /// `out_buf`. On failure returns null and writes the error message to `out_buf`.
@@ -403,15 +453,23 @@ pub unsafe extern "C" fn ezvpn_client_public_key_id(
 ///
 /// # Safety
 /// - `config_json` must be a valid, NUL-terminated UTF-8 C string.
+/// - `cancel` must be null or a pointer from [`ezvpn_connect_cancel_new`],
+///   kept alive until this returns.
 /// - `out_buf` must point to at least `out_len` writable bytes (may be null only
 ///   if `out_len` is 0).
 /// - The returned pointer must be freed exactly once with [`ezvpn_stop`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ezvpn_connect(
     config_json: *const c_char,
+    cancel: *const EzvpnConnectCancel,
     out_buf: *mut c_char,
     out_len: usize,
 ) -> *mut EzvpnHandle {
+    // SAFETY: the caller guarantees `cancel` is null or live until return;
+    // the clone shares its state.
+    let cancel = unsafe { cancel.as_ref() }
+        .map(|c| c.0.clone())
+        .unwrap_or_default();
     if config_json.is_null() {
         unsafe { write_cstr(out_buf, out_len, "config_json is null") };
         return ptr::null_mut();
@@ -424,7 +482,7 @@ pub unsafe extern "C" fn ezvpn_connect(
         }
     };
 
-    match connect_inner(json) {
+    match connect_inner(json, &cancel) {
         Ok((handle, result_json)) => {
             // Refuse to hand back a handle if the network-config JSON did not fit:
             // a truncated config is unparseable, and silently succeeding would
@@ -455,9 +513,13 @@ pub unsafe extern "C" fn ezvpn_connect(
 }
 
 /// The shared connect path behind [`ezvpn_connect`] and the Android JNI
-/// `connect`: parse the config JSON, connect + handshake on a fresh runtime, and
-/// render the network-config JSON. Errors are ready-to-display messages.
-pub(crate) fn connect_inner(json: &str) -> Result<(EzvpnHandle, String), String> {
+/// `connect`: parse the config JSON, connect + handshake on a fresh runtime
+/// (retrying until `cancel`, see [`MobileSession::connect`]), and render the
+/// network-config JSON. Errors are ready-to-display messages.
+pub(crate) fn connect_inner(
+    json: &str,
+    cancel: &ConnectCancel,
+) -> Result<(EzvpnHandle, String), String> {
     let cfg: FfiConfig =
         serde_json::from_str(json).map_err(|e| format!("invalid config JSON: {e}"))?;
 
@@ -491,7 +553,7 @@ pub(crate) fn connect_inner(json: &str) -> Result<(EzvpnHandle, String), String>
         .map_err(|e| format!("failed to build tokio runtime: {e}"))?;
 
     let session = runtime
-        .block_on(MobileSession::connect(ios_config))
+        .block_on(MobileSession::connect(ios_config, cancel))
         .map_err(|e| e.to_string())?;
 
     let net = session
@@ -871,6 +933,19 @@ mod tests {
     #[test]
     fn public_key_id_export_refuses_bad_secrets() {
         check_refused_secret_keys(ezvpn_client_public_key_id);
+    }
+
+    #[test]
+    fn connect_cancel_lifecycle() {
+        let cancel = ezvpn_connect_cancel_new();
+        assert!(!cancel.is_null());
+        unsafe {
+            ezvpn_connect_cancel(cancel);
+            ezvpn_connect_cancel(cancel);
+            ezvpn_connect_cancel_free(cancel);
+            ezvpn_connect_cancel(ptr::null());
+            ezvpn_connect_cancel_free(ptr::null_mut());
+        }
     }
 
     #[test]

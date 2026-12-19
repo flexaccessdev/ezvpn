@@ -6,10 +6,11 @@
  *
  * Lifecycle (call from your NEPacketTunnelProvider):
  *
- *   1. ezvpn_connect(configJson, buf, len)  -> handle (or NULL on error)
- *        On success `buf` holds the network-config JSON; use it to build
- *        NEPacketTunnelNetworkSettings, then setTunnelNetworkSettings.
- *        On error `buf` holds the error message.
+ *   1. ezvpn_connect(configJson, cancel, buf, len) -> handle (or NULL on error)
+ *        Retries while the server is unreachable; ezvpn_connect_cancel(cancel)
+ *        from stopTunnel ends it. On success `buf` holds the network-config
+ *        JSON; use it to build NEPacketTunnelNetworkSettings, then
+ *        setTunnelNetworkSettings. On error `buf` holds the error message.
  *   2. ezvpn_run(handle, utunFd, onEvent, ctx) -> 0 on success, -1 on error
  *        Pass the utun file descriptor obtained after the settings apply.
  *        A lost session is reconnected in place; onEvent reports progress
@@ -30,6 +31,12 @@ extern "C" {
 
 /* Opaque session handle. Created by ezvpn_connect, freed by ezvpn_stop. */
 typedef struct EzvpnHandle EzvpnHandle;
+
+/*
+ * Opaque cancel for an ezvpn_connect in progress. Created by
+ * ezvpn_connect_cancel_new, freed by ezvpn_connect_cancel_free.
+ */
+typedef struct EzvpnConnectCancel EzvpnConnectCancel;
 
 /*
  * Initialize logging (stderr -> unified log / Console). Honors RUST_LOG,
@@ -94,8 +101,33 @@ int ezvpn_generate_client_key(char *out_buf, size_t out_len);
  */
 int ezvpn_client_public_key_id(const char *secret_key, char *out_buf, size_t out_len);
 
+/* A cancel to pass to ezvpn_connect. Free it once that connect has returned. */
+EzvpnConnectCancel *ezvpn_connect_cancel_new(void);
+
+/*
+ * End the ezvpn_connect given `cancel`: its backoff wait or the attempt in
+ * flight; it then returns NULL with "Connect cancelled". Callable from any
+ * thread while that connect blocks, and more than once. NULL is a no-op.
+ */
+void ezvpn_connect_cancel(const EzvpnConnectCancel *cancel);
+
+/*
+ * Free a cancel: once, after the ezvpn_connect it was given to has returned
+ * and no ezvpn_connect_cancel on it is still running. NULL is a no-op.
+ */
+void ezvpn_connect_cancel_free(EzvpnConnectCancel *cancel);
+
 /*
  * Connect to the server and perform the handshake.
+ *
+ * Once the endpoint is up, a recoverable failure (the server down or not up
+ * yet) is retried with backoff, as the desktop client retries its first
+ * attempt, so this blocks until the connect succeeds, fails for good (a
+ * refused key, a bad config), or `cancel` is cancelled. An endpoint that
+ * cannot start (it never comes online: no network, no relay reachable) fails
+ * at once, as on the desktop: a caller starting before the device has a
+ * network waits for one itself. `cancel` may be NULL, but then
+ * nothing can end the retries; keep it alive until this returns.
  *
  * config_json : NUL-terminated UTF-8 JSON, e.g.
  *   {"server_node_id":"<id>","server_fingerprint":"SHA384:...",
@@ -151,7 +183,8 @@ int ezvpn_client_public_key_id(const char *secret_key, char *out_buf, size_t out
  *
  * Returns a non-NULL handle on success, NULL on failure.
  */
-EzvpnHandle *ezvpn_connect(const char *config_json, char *out_buf, size_t out_len);
+EzvpnHandle *ezvpn_connect(const char *config_json, const EzvpnConnectCancel *cancel,
+                           char *out_buf, size_t out_len);
 
 /*
  * Events reported by ezvpn_run's callback. RECONNECTING and RECONNECTED may

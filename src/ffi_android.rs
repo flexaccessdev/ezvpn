@@ -44,7 +44,7 @@ use serde_json::json;
 use crate::error::{VpnError, VpnResult};
 use crate::ffi::{ExitHook, EzvpnHandle, connect_inner};
 use crate::ffi_common::lock_ignoring_poison;
-use crate::tunnel::mobile::{SessionEvent, SessionEvents};
+use crate::tunnel::mobile::{ConnectCancel, SessionEvent, SessionEvents};
 
 /// Whether `init` has registered the app context. Held across the check, the
 /// registration and the update, so two concurrent `init`s cannot both reach
@@ -291,20 +291,69 @@ pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_clientPublicKeyId<'
         .0
 }
 
-/// `connect(configJson: String): Long` — connect and handshake; returns the
-/// handle. Blocks for the duration, bounded by the core's connect timeout:
-/// call it off the main thread. The network-config JSON is then
-/// `networkConfig(handle)`.
+/// `connectCancelNew(): Long` — a cancel to pass to `connect`. Free it with
+/// `connectCancelFree` once that connect has returned.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_connectCancelNew<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+) -> jlong {
+    Box::into_raw(Box::new(ConnectCancel::default())) as jlong
+}
+
+/// `connectCancel(cancel: Long)` — end the `connect` given `cancel`: its
+/// backoff wait or the attempt in flight; that call then throws "Connect
+/// cancelled". Callable from any thread, and more than once. `0` is a no-op.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_connectCancel<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    cancel: jlong,
+) {
+    if let Some(cancel) = cancel_ref(cancel) {
+        cancel.cancel();
+    }
+}
+
+/// `connectCancelFree(cancel: Long)` — free a cancel, once its `connect` has
+/// returned and no `connectCancel` on it is running. `0` is a no-op.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_connectCancelFree<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    cancel: jlong,
+) {
+    if cancel != 0 {
+        // SAFETY: the Kotlin side passes back a value `connectCancelNew`
+        // returned, once, after its last use.
+        drop(unsafe { Box::from_raw(cancel as *mut ConnectCancel) });
+    }
+}
+
+/// Borrow the cancel behind a `jlong`; `0` is none.
+fn cancel_ref<'a>(cancel: jlong) -> Option<&'a ConnectCancel> {
+    // SAFETY: a nonzero value is a live cancel from `connectCancelNew`, not
+    // yet freed (the Kotlin side's contract).
+    unsafe { (cancel as *const ConnectCancel).as_ref() }
+}
+
+/// `connect(configJson: String, cancel: Long): Long` — connect and handshake;
+/// returns the handle. A server that is unreachable is retried with backoff,
+/// so this blocks until the connect succeeds, fails for good (throws), or
+/// `cancel` (from `connectCancelNew`; `0` for none) is cancelled: call it off
+/// the main thread. The network-config JSON is then `networkConfig(handle)`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_flexaccess_ezvpn_EzvpnNative_connect<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
     config_json: JString<'caller>,
+    cancel: jlong,
 ) -> jlong {
     unowned_env
         .with_env(|env| -> NativeResult<jlong> {
             let json = get_string(env, &config_json, "configJson")?;
-            let (handle, network_config) = connect_inner(&json)?;
+            let cancel = cancel_ref(cancel).cloned().unwrap_or_default();
+            let (handle, network_config) = connect_inner(&json, &cancel)?;
             let session = AndroidSession {
                 handle: Box::new(handle),
                 network_config,

@@ -37,6 +37,10 @@
 //! settings *before* it can produce the tun fd:
 //!
 //! 1. [`MobileSession::connect`] — create an iroh endpoint, connect, handshake.
+//!    A recoverable failure (a server down or not up yet) is retried with the
+//!    desktop backoff on the same endpoint, as the desktop client retries its
+//!    first attempt, until it succeeds, fails for good, or the caller ends it
+//!    through its [`ConnectCancel`].
 //! 2. read [`MobileSession::network_config`], apply it as
 //!    `NEPacketTunnelNetworkSettings` / `VpnService.Builder`, obtain the fd.
 //! 3. [`MobileSession::run`] — drive the tunnel over that fd until it ends.
@@ -59,7 +63,7 @@ use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId};
 use rand::RngExt;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use crate::auth::{ClientKey, Fingerprint};
 use crate::config::VPN_MTU;
@@ -212,28 +216,47 @@ impl MobileSession {
     /// so the server may assign a different IP on each connect — acceptable for
     /// the MVP.
     ///
+    /// A recoverable failure is retried with [`calculate_backoff`] on the
+    /// same endpoint, like the desktop client's first attempt: a server that
+    /// is down or not up yet is the ordinary case (the OS may start the
+    /// tunnel before the server is back). A permanent error (a refused key, a
+    /// bad config) is returned at once, and `cancel` ends the connect, the
+    /// endpoint's start and the attempt in flight included, with
+    /// [`VpnError::Cancelled`].
+    ///
     /// A connect that fails leaves no endpoint behind: it is closed, and the
     /// closes are waited for (bounded, see [`close_failed_start`]), before
     /// the error is returned, since the caller's runtime ends with it.
-    pub async fn connect(cfg: MobileConfig) -> VpnResult<Self> {
+    pub async fn connect(cfg: MobileConfig, cancel: &ConnectCancel) -> VpnResult<Self> {
         let server_id: EndpointId = cfg
             .server_node_id
             .parse()
             .map_err(|e| VpnError::config_with_source("Invalid server node ID", e))?;
 
         let closes = PendingCloses::new();
-        let endpoint =
-            match create_client_endpoint(&cfg.relay_config, &cfg.exclude_direct_paths, &closes)
-                .await
-            {
-                Ok(endpoint) => endpoint,
-                Err(e) => {
-                    close_failed_start(None, &closes).await;
-                    return Err(VpnError::Signaling(format!(
-                        "Failed to create iroh endpoint: {e}"
-                    )));
-                }
-            };
+        // The endpoint waits for a relay to come online: cancellable too.
+        let created = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            created = create_client_endpoint(
+                &cfg.relay_config,
+                &cfg.exclude_direct_paths,
+                &closes,
+            ) => Some(created),
+        };
+        let Some(created) = created else {
+            close_failed_start(None, &closes).await;
+            return Err(VpnError::Cancelled);
+        };
+        let endpoint = match created {
+            Ok(endpoint) => endpoint,
+            Err(e) => {
+                close_failed_start(None, &closes).await;
+                return Err(VpnError::Signaling(format!(
+                    "Failed to create iroh endpoint: {e}"
+                )));
+            }
+        };
 
         let mut addr = EndpointAddr::new(server_id);
         for url in cfg.relay_config.custom_urls() {
@@ -243,20 +266,43 @@ impl MobileSession {
         // Random per-session id, like the desktop client. The server keys IP
         // allocation by (endpoint id, device id).
         let device_id: u64 = rand::rng().random();
-        let link = match establish(
-            &endpoint,
-            addr.clone(),
-            device_id,
-            HandshakeKeys {
-                client_key: &cfg.client_key,
-                server_fingerprint: &cfg.server_fingerprint,
-            },
-            &cfg.relay_config,
-            &cfg.routes,
-            &cfg.routes6,
-        )
-        .await
-        {
+        let attempts = async {
+            let mut failures = 0u32;
+            loop {
+                match establish(
+                    &endpoint,
+                    addr.clone(),
+                    device_id,
+                    HandshakeKeys {
+                        client_key: &cfg.client_key,
+                        server_fingerprint: &cfg.server_fingerprint,
+                    },
+                    &cfg.relay_config,
+                    &cfg.routes,
+                    &cfg.routes6,
+                )
+                .await
+                {
+                    Ok(link) => return Ok(link),
+                    Err(e) if e.is_recoverable() => {
+                        failures = failures.saturating_add(1);
+                        let delay = calculate_backoff(failures);
+                        log::warn!(
+                            "{e}; connecting again in {:.1}s (attempt {failures})",
+                            delay.as_secs_f64()
+                        );
+                        tokio::time::sleep(delay).await;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        };
+        let attempts = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(VpnError::Cancelled),
+            result = attempts => result,
+        };
+        let link = match attempts {
             Ok(link) => link,
             Err(e) => {
                 close_failed_start(Some(endpoint), &closes).await;
@@ -461,6 +507,30 @@ impl MobileSession {
     }
 }
 
+/// Ends a [`MobileSession::connect`] still in progress: its backoff wait or
+/// the attempt in flight. Clones share one state; cancelling before the
+/// connect starts makes it return at once.
+#[derive(Clone)]
+pub struct ConnectCancel(Arc<watch::Sender<bool>>);
+
+impl Default for ConnectCancel {
+    fn default() -> Self {
+        Self(Arc::new(watch::Sender::new(false)))
+    }
+}
+
+impl ConnectCancel {
+    /// End the connect. Safe from any thread, and more than once.
+    pub fn cancel(&self) {
+        self.0.send_replace(true);
+    }
+
+    async fn cancelled(&self) {
+        // The sender lives in `self`, so the wait ends only by a cancel.
+        let _ = self.0.subscribe().wait_for(|cancelled| *cancelled).await;
+    }
+}
+
 /// The newest replacement tun fd for [`MobileSession::run`], not yet taken.
 /// Putting one closes any it replaces, so fds handed over faster than the
 /// loop takes them (interfaces rebuilt during a reconnect's backoff) never
@@ -570,4 +640,32 @@ async fn establish(
         excluded_routes,
         excluded_routes6,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn connect_cancel_ends_a_wait_from_before_or_during() {
+        let early = ConnectCancel::default();
+        early.cancel();
+        tokio::time::timeout(Duration::from_secs(1), early.cancelled())
+            .await
+            .expect("a cancel before the wait ends it at once");
+
+        let late = ConnectCancel::default();
+        let clone = late.clone();
+        let wait = tokio::spawn(async move { clone.cancelled().await });
+        tokio::task::yield_now().await;
+        assert!(!wait.is_finished(), "no cancel yet");
+        late.cancel();
+        late.cancel();
+        tokio::time::timeout(Duration::from_secs(1), wait)
+            .await
+            .expect("a cancel during the wait ends it")
+            .unwrap();
+    }
 }
