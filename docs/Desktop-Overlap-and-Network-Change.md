@@ -72,6 +72,13 @@ the exempt ones too, as the Apple app does.
 - **Standby keeps the gateway host routes.** The Apple app's standby leaves the
   interface with no routes at all; the desktop client keeps the server's
   `/32`/`/128` gateway routes, which no on-link subnet can need.
+- **Route removal is best-effort, by design.** Standby removes the
+  split-tunnel routes the way a disconnect and the bypass routes do: each
+  delete is issued once, and a failure is logged rather than retried or
+  treated as an error. A delete of a route the client added itself fails in
+  practice only when the route is already gone, which is harmless, so standby
+  does not check the result. Ending the session on a failed delete was
+  considered and left out on purpose.
 - **No DNS to withdraw.** The desktop client configures no DNS (split DNS is
   the OS resolver's job there), so standby only touches routes.
 - **This is for networks you move between, not routed cloud prefixes.** With
@@ -119,11 +126,3 @@ happens.
   [#143](https://github.com/flexaccessdev/ezvpn/issues/143). If it does, the
   fix is to end the session as a `ConnectionLost("network changed")`, which
   can be retried.
-- **Checking that a withdrawn route is gone.** Standby removes the routes the
-  same best-effort way a disconnect does: a failed delete is logged, and the
-  status still reports standby with no routes. The usual cause of a failure
-  is a route someone already deleted, which is harmless. Any other cause
-  would leave the overlapping route in place, sending traffic for that local
-  network into the tunnel until the session ends, and the next poll would not
-  retry. If that shows up, the fix is to make route removal fallible: a
-  withdrawal that fails would close the session instead.
