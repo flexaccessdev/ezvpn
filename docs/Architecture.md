@@ -353,10 +353,12 @@ The error is non-recoverable: the reconnect loop exits and the user reconnects
 deliberately (iOS parity — the same check lives in ezvpn-apple
 `TunnelCore/LocalNetworks.swift`).
 
-**Full-tunnel carve-out (desktop and Apple app):** default routes and the `/1`
-half-routes they expand to (`prefix_len <= 1`) are exempt. Full tunnel relies
-on connected-route specificity plus the bypass set below; only a *specific*
-routed prefix overlapping an on-link subnet is refused.
+**Full-tunnel carve-out (desktop, Apple and Android apps):** default routes and
+the `/1` half-routes they expand to (`prefix_len <= 1`) are exempt. Full tunnel
+relies on connected-route specificity plus the bypass set below; only a
+*specific* routed prefix overlapping an on-link subnet is refused. Android's
+VPN routing table has no connected routes, so the Android app adds the on-link
+subnets under a full-tunnel route to its bypass set instead.
 
 **Gateway host-route exemption (both platforms):** the check covers only the
 *configured* split-tunnel routes. The server-advertised gateway host prefix

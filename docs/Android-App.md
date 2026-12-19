@@ -24,6 +24,17 @@ In scope:
 
 - **Dual-stack split tunnel** — IPv4, IPv6, or both, to explicit routed
   prefixes. Both route lists are optional and independent.
+- **Experimental full tunnel** — `0.0.0.0/0` for IPv4 or `::/0` for IPv6, as
+  in the desktop CLI and the Apple app. The overlap refusal exempts them, and
+  Android's VPN routing table holds only the routes the app gives it, so the
+  on-link subnets under a full-tunnel route join the bypass set
+  (`excludeRoute`) to keep the local network off the tunnel. The app also takes
+  itself off the VPN (`addDisallowedApplication`), so the core's own transport
+  (discovery, addresses learned mid-session) never enters the tunnel, as the
+  Apple provider's traffic never does; the app's UI has nothing to reach
+  through the tunnel. Configure tunnel DNS servers too: a resolver off the
+  local subnet (a carrier's, on cellular) is otherwise reached through the
+  tunnel.
 - **Optional tunnel DNS, including split DNS (match domains)** — the same
   profile fields as iOS. Android has no per-domain DNS for VPNs, so match
   domains are implemented by an in-tunnel forwarder in the Rust core (see
@@ -42,7 +53,6 @@ In scope:
 
 Out of scope (by design):
 
-- **Full tunnel** (`0.0.0.0/0` / `::/0`) is not offered by the app's editor.
 - **Play Store distribution**, Play signing, and Android TV/Auto form factors.
 - **Session migration across networks** — a network change disconnects; the
   user reconnects on the new network. (The Apple app keeps the tunnel up.)
@@ -200,7 +210,8 @@ runs unless the object is present.
 - **Split-tunnel overlap refusal.** Before connecting, the service enumerates
   the on-link subnets of the current Wi-Fi/Ethernet networks and refuses to
   start when a configured prefix overlaps one (see *Split-Tunnel Overlap
-  Refusal* in `docs/Architecture.md`).
+  Refusal* in `docs/Architecture.md`). Full-tunnel routes (`/0`, `/1`) are
+  exempt.
 - **Secrets.** The shared key list and each profile's own copy of its auth key
   and relay token are AES-GCM-encrypted under an `AndroidKeyStore` key in a
   private `SharedPreferences` file (the Keychain's counterpart). Public keys
