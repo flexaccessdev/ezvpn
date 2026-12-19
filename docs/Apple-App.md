@@ -27,8 +27,8 @@ In scope:
 - **Dual-stack split tunnel** — IPv4, IPv6, or both, to explicit routed
   prefixes. Both route lists are optional and independent.
 - **Experimental full tunnel** — `0.0.0.0/0` for IPv4, `::/0` for IPv6, or
-  both, as in the desktop CLI. The overlap refusal exempts them (see
-  [Split-Tunnel Overlap Refusal](Architecture.md#split-tunnel-overlap-refusal-client)),
+  both, as in the desktop CLI. The overlap check exempts them (see
+  [Split-Tunnel Overlap Standby](Architecture.md#split-tunnel-overlap-standby-client)),
   and the underlay bypass below keeps the relay and server addresses known at
   connect out of the tunnel (not ones learned later in the session). On iOS,
   configure tunnel DNS servers too.
@@ -156,10 +156,10 @@ endpoint.
 ## Network overlap standby
 
 The extension runs the desktop client's overlap check (see
-[Split-Tunnel Overlap Refusal](Architecture.md#split-tunnel-overlap-refusal-client))
+[Split-Tunnel Overlap Standby](Architecture.md#split-tunnel-overlap-standby-client))
 when it applies a session's network settings, and again on every path update
-(`NWPathMonitor`). A conflict puts the tunnel on **standby** rather than
-refusing or ending it, whether the tunnel is starting or already running. On
+(`NWPathMonitor`). A conflict puts the tunnel on **standby**, as on desktop,
+whether the tunnel is starting or already running. On
 standby the interface carries the session's addresses and MTU only: no
 included or excluded routes and no DNS, so the local network works normally.
 When no route overlaps any more, the extension applies the full settings. The

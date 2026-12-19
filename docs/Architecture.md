@@ -361,56 +361,53 @@ back into the tun. TCP SYNs to the proxy's 53/853 get a RST; oversized answers
 are truncated (TC). The hook is a `None` on every non-Android caller of
 `run_tunnel`; the design and limits are in `docs/Android-App.md`.
 
-### Split-Tunnel Overlap Refusal (Client)
+### Split-Tunnel Overlap Standby (Client)
 
-Before creating the TUN device or installing any route, `connect()` refuses to
-start when a configured split-tunnel route overlaps a network the host is
-currently on (`refusing to start: split-tunnel route <cidr> overlaps current
-network <cidr> on <iface>`). Routing the local subnet into the tunnel would cut
-off on-link hosts, including the gateway carrying the tunnel's own underlay.
+Routing a subnet the host is on into the tunnel would cut off on-link hosts,
+including the gateway carrying the tunnel's own underlay. So while a configured
+split-tunnel route overlaps a network the host is currently on, the client
+stands by: the session stays up, but its split-tunnel routes are withdrawn
+until no route overlaps. The Apple app does the same (see
+[Network overlap standby](Apple-App.md#network-overlap-standby)); the Android
+app refuses to start instead (see
+[Android-App.md](Android-App.md#network-changes-secrets-local-network-refusal)).
+
 On-link subnets are enumerated in `net/local_networks.rs` (skipping loopback,
 point-to-point — which covers tun/utun — not-running interfaces, and IPv6
-link-local); the check runs after the handshake so only address families the
-server actually assigned are considered, and it guards every reconnect attempt.
-The error is non-recoverable: the reconnect loop exits and the user reconnects
-deliberately. The same check lives in ezvpn-apple
-`TunnelCore/LocalNetworks.swift`, where a conflict puts the tunnel on standby
-instead (see [Network overlap standby](Apple-App.md#network-overlap-standby)).
+link-local). `connect()` checks them after the handshake, so only address
+families the server actually assigned count, and before installing the
+split-tunnel routes: on a conflict it brings the session up without them. Every
+reconnect attempt decides afresh. The status reports the conflict as `standby`
+(`split-tunnel route <cidr> overlaps current network <cidr> on <iface>`, the
+Apple app's wording), with `state` still `connected` and `routes`/`routes6`
+listing what is actually installed, which is nothing on standby.
+
+**Mid-session watch (the come-home case).** While any non-exempt route is
+configured, `connect()` polls the on-link networks every 5 s beside
+`run_tunnel` (`LocalNetworkWatch`: one `getifaddrs` sweep; polling by design —
+the event-driven watcher crates poll on macOS anyway, the prioritized
+platform) and re-runs the check when the set changes. A conflict withdraws the
+split-tunnel routes (`SplitRoutes`); its end installs them again. The QUIC
+session, the TUN device, the gateway host routes and the underlay bypass routes
+are untouched either way, so resuming needs no reconnect. Should the routes fail
+to install on resume, the client closes the session and surfaces that error.
 
 **Full-tunnel carve-out (desktop, Apple and Android apps):** default routes and
 the `/1` half-routes they expand to (`prefix_len <= 1`) are exempt. Full tunnel
 relies on connected-route specificity plus the bypass set below; only a
-*specific* routed prefix overlapping an on-link subnet is refused. Android's
-VPN routing table has no connected routes, so the Android app adds the on-link
-subnets under a full-tunnel route to its bypass set instead.
+*specific* routed prefix overlapping an on-link subnet counts. When one does,
+standby withdraws every configured route, the exempt ones too, as the Apple app
+does. Android's VPN routing table has no connected routes, so the Android app
+adds the on-link subnets under a full-tunnel route to its bypass set instead.
 
-**Gateway host-route exemption (both platforms):** the check covers only the
+**Gateway host-route exemption (all platforms):** the check covers only the
 *configured* split-tunnel routes. The server-advertised gateway host prefix
-(`/32`/`/128`), which is always routed, is not checked — on desktop it is
-installed after the check without being part of it, and the Apple app checks
-only the configured routes too. In the very rare case
-where the server's VPN gateway IP falls inside an on-link subnet, the session
-starts and the more-specific host route shadows that single local address for
-the duration of the session (the rest of the subnet is unaffected). The fix is
-server-side: choose a VPN `network` prefix unlikely to collide with the LANs
+(`/32`/`/128`), which is always routed, is not checked, and standby keeps it on
+desktop. In the very rare case where the server's VPN gateway IP falls inside an
+on-link subnet, the more-specific host route shadows that single local address
+for the duration of the session (the rest of the subnet is unaffected). The fix
+is server-side: choose a VPN `network` prefix unlikely to collide with the LANs
 clients connect from.
-
-**Mid-session watch (the come-home case).** The connect-time check cannot
-catch a conflicting subnet that appears *under* a running session — arrive
-home with the VPN still up and the QUIC session may survive the network
-switch, silently hairpinning home-LAN traffic through the tunnel. So while
-any non-exempt route is configured, `connect()` also runs a watcher
-(`spawn_local_network_overlap_watch`) that polls the on-link networks every
-5 s (one `getifaddrs` sweep; polling by design — the event-driven watcher
-crates poll on macOS anyway, the prioritized platform) and re-runs the same
-conflict check when the set changes. On conflict it records the same
-non-recoverable error and closes the QUIC connection, so the data loop
-unwinds through its normal cleanup, the routes and TUN are torn down, and the
-client exits with the refusal message instead of redialing.
-
-The Apple app runs the same check at start and on every network change, and
-stands by instead of refusing or ending the session (see
-[Network overlap standby](Apple-App.md#network-overlap-standby)).
 
 ### Underlay Bypass Routes
 
@@ -435,8 +432,8 @@ whether a candidate address needs pinning.
 when a routed prefix covers them — the same filter the iOS client applies to
 its `excludedRoutes` (`overlapping_underlay_excludes`). This is sound because
 of the overlap check above: a session only routes while no specific routed
-prefix overlaps the local network (the desktop client refuses, the Apple app
-stands by), so a private-scope server address inside a
+prefix overlaps the local network (the desktop client and the Apple app stand
+by, the Android app refuses), so a private-scope server address inside a
 routed prefix is unreachable off-tunnel anyway; and in full tunnel the
 connected LAN route is more specific than the installed `/1` halves, so the
 local network needs no pinned route either. Bypassing such an address would
@@ -817,7 +814,7 @@ VPN mode includes automatic reconnection when a connection attempt fails or the 
 
 **Reconnect policy** (`VpnClient::run_with_reconnect`, `src/tunnel/client.rs`):
 - Every recoverable failure (`ConnectionLost` / `Network` / `Signaling` — see `VpnError::is_recoverable`) is retried. The first attempt is no different from any later one: a server that is down or not up yet is the ordinary case, not an error to exit on.
-- Permanent errors (`AuthenticationFailed` / `Config` / `TunDevice` / `ServerConfigChanged` / `RouteOverlapsLocalNetwork`, …) never retry — the same credential and config would fail the same way every time.
+- Permanent errors (`AuthenticationFailed` / `Config` / `TunDevice` / `ServerConfigChanged`, …) never retry — the same credential and config would fail the same way every time.
 - A long outage costs one bounded connect (`CONNECT_TIMEOUT`, 30 s) per attempt on the endpoint the client already holds, once a minute at the backoff cap. The desktop client has no event that cuts a backoff step short (no network-path or foreground signal), so the server's return is noticed up to a minute late.
 - The Apple app's fd-based session (`MobileSession::run`, `src/tunnel/mobile.rs`) runs the same backoff in place: it reconnects on the same endpoint, device id and utun fd, and reports progress through `ezvpn_run`'s event callback, which the extension shows as `reasserting`. If the server hands back different network settings (a restarted server re-allocated the address), the fd's interface is stale: the loop ends with `EZVPN_EVENT_RECONFIGURE` and the extension connects afresh and re-applies them. The Android service (`src/ffi_android.rs`) runs the same loop and polls its events through `state`: `reconnecting` shows as *Reconnecting…*, and `reconfigure` makes it stop the handle and connect afresh on a new interface.
 - The loop publishes its progress through `ClientStatusHandle::set_reconnecting` (failed attempts, last error, next attempt due) into the `ClientStatus` snapshot — `failed_attempts`, `last_error`, `next_attempt_secs` — which `ezvpn client status` prints on a `Reconnecting:` line while down and the Windows app reads through `ezvpn_status`.

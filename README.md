@@ -227,8 +227,8 @@ The native apps link the Rust core built here: `./build-apple.sh`
   [`docs/Windows-App.md`](docs/Windows-App.md) — how each native app reuses the
   core, its FFI, and build steps
 - [`docs/Desktop-Overlap-and-Network-Change.md`](docs/Desktop-Overlap-and-Network-Change.md)
-  — why the desktop client refuses split-tunnel routes that overlap its local
-  network, and what was left out
+  — why the desktop client stands by while a split-tunnel route overlaps its
+  local network, and what was left out
 - [`docs/Roadmap.md`](docs/Roadmap.md) — plans
 - The iroh transport layer shared with the other FlexAccess tools (relays and
   address lookup, relay failover) is documented once in
