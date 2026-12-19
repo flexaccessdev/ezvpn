@@ -26,6 +26,12 @@ In scope:
 
 - **Dual-stack split tunnel** — IPv4, IPv6, or both, to explicit routed
   prefixes. Both route lists are optional and independent.
+- **Experimental full tunnel** — `0.0.0.0/0` for IPv4 or `::/0` for IPv6, as
+  in the desktop CLI. The overlap refusal exempts them (see
+  [Split-Tunnel Overlap Refusal](Architecture.md#split-tunnel-overlap-refusal-client)),
+  and the underlay bypass below keeps the relay and server addresses known at
+  connect out of the tunnel (not ones learned later in the session). On iOS,
+  configure tunnel DNS servers too.
 - **Optional tunnel DNS (iOS only)** — applied in-app by the extension via
   `NEDNSSettings`, including conditional forwarding with `matchDomains` because
   iOS ignores installed DNS profiles while a VPN is active. The macOS build
@@ -37,7 +43,6 @@ In scope:
 
 Out of scope (by design):
 
-- **Full tunnel** (`0.0.0.0/0` / `::/0`) — not offered by the Apple app.
 - **App Store / TestFlight** submission — iOS is development-signed only. macOS
   *is* distributed outside the App Store via a Developer ID-signed, notarized
   `.dmg` (the tunnel ships as a system extension).
@@ -124,10 +129,12 @@ extension applies them as `excludedRoutes`, so the OS keeps those packets on
 the underlay (Wi-Fi/cellular).
 
 Private-scope server addresses (RFC1918/ULA/link-local) are **never** bypassed:
-the app refuses to start when a routed prefix overlaps the local network, so in
-any session that starts they are unreachable off-tunnel — bypassing them would
-only blackhole real tunnel destinations that share the server's LAN address
-(e.g. a DNS server running on the VPN host). The residual self-capture risk is
+the app refuses to start when a *specific* routed prefix overlaps the local
+network, so such an address inside one is unreachable off-tunnel; under a full
+tunnel the device's on-link subnet stays off the tunnel, so an address there
+needs no bypass either. Bypassing them would only blackhole real tunnel
+destinations that share the server's LAN address (e.g. a DNS server running on
+the VPN host). The residual self-capture risk is
 handled in the data path: the tunnel loop drops TUN packets carrying a local
 iroh UDP port, so a probe toward such an address dies before encapsulation and
 iroh never validates that path.

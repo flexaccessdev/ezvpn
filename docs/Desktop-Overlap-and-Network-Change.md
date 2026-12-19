@@ -38,19 +38,22 @@ client used to work around this by adding more bypass routes. The iOS app
 instead, and the desktop client now does the same.
 
 Refusing also gives the client a guarantee: in any session that starts, a
-private-scope server address inside a routed prefix cannot be reached outside
-the tunnel. So the bypass routes can skip private-scope addresses, as iOS
-already did. As a result, a service that shares the VPN host's LAN address,
-such as a DNS server on the VPN host, can be reached through the tunnel.
+private-scope server address inside a *specific* routed prefix cannot be
+reached outside the tunnel. A full tunnel is the exception (see below): the
+on-link subnet stays off it, so an address there is reached directly and needs
+no bypass route either. So the bypass routes can skip private-scope addresses,
+as iOS already did. As a result, a service that shares the VPN host's LAN
+address, such as a DNS server on the VPN host, can be reached through the
+tunnel.
+
+Both exempt full tunnel. Default routes and the `/1` half-routes they expand
+to are never refused: the connected LAN route is more specific than they are,
+so local traffic stays local, and a check without the exemption would refuse
+every full-tunnel session. Only a *specific* routed prefix that overlaps an
+on-link subnet is refused.
 
 ## Where desktop differs from iOS
 
-- **Full tunnel is exempt.** Default routes and the `/1` half-routes they
-  expand to are never refused. Full tunnel is a supported desktop mode: the
-  connected LAN route is more specific than the `/1` halves, so local traffic
-  stays local. Copying the iOS check as it is would refuse every full-tunnel
-  session. Only a *specific* routed prefix that overlaps an on-link subnet is
-  refused.
 - **The watcher polls instead of using `NWPathMonitor`.** The policy is the same
   on both: a plain network change, such as one café to another, does not end
   the session, and only a routed subnet that becomes on-link does. The Apple app

@@ -82,8 +82,8 @@ What it deliberately is not:
   Android forwards DNS in-tunnel because the platform has no per-domain DNS for
   VPNs at all.
 
-The CLI and Windows app support experimental full-tunnel routing
-(`0.0.0.0/0` and `::/0`).
+The CLI, the Windows app and the Apple app support experimental full-tunnel
+routing (`0.0.0.0/0` and `::/0`).
 
 ## Deployment Model
 
@@ -234,8 +234,8 @@ The native apps link the Rust core built here: `./build-apple.sh`
 
 [`ezvpn-apple`](https://github.com/flexaccessdev/ezvpn-apple) is a native SwiftUI
 GUI client for iOS and macOS that connects to an `ezvpn` server built from this
-repo (dual-stack split tunnel, optional tunnel DNS on iOS only including
-split-DNS match domains; no full tunnel or App Store distribution). The
+repo (dual-stack split tunnel, experimental full tunnel, optional tunnel DNS on
+iOS only including split-DNS match domains; no App Store distribution). The
 packet-tunnel provider ships as an app extension on iOS and a system extension
 on macOS; macOS is distributed as a signed, notarized Developer ID `.dmg` (no
 Apple Developer account needed to run it), while iOS must be built and signed

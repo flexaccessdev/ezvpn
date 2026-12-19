@@ -17,10 +17,11 @@
 //!   host routes (`/32` / `/128`) for the extension to apply as
 //!   `excludedRoutes` (`VpnService.Builder.excludeRoute` on Android). Private-scope server addresses
 //!   (RFC1918/ULA/link-local)
-//!   are never bypassed: the app refuses to start when a routed prefix overlaps
-//!   the local network, so they are unreachable off-tunnel in any session that
-//!   starts, and bypassing them would blackhole tunnel destinations sharing the
-//!   server's LAN address (see
+//!   are never bypassed: the app refuses to start when a specific routed prefix
+//!   overlaps the local network, so they are unreachable off-tunnel inside one
+//!   (a full tunnel leaves the on-link subnet off the tunnel), and bypassing
+//!   them would blackhole tunnel destinations sharing the server's LAN address
+//!   (see
 //!   [`crate::tunnel::client::overlapping_underlay_excludes`]). This is the
 //!   static, handshake-time equivalent of the desktop bootstrap bypass; the
 //!   server's periodic mid-session address publications are not applied
