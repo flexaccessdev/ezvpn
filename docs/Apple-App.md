@@ -180,6 +180,34 @@ Darwin still sends replies from the tunnel's own address back through the
 tunnel on standby, so the device keeps answering pings to its VPN address. Only
 traffic the device starts follows the (now empty) tunnel routes.
 
+## Connect on demand
+
+A profile's *Connect on demand* switch (off by default) keeps the tunnel on
+once it is turned on, the way the Android system's Always-on VPN and
+WireGuard's On-Demand setting do: after a reboot, after the system stops the
+extension, and across networks.
+
+- The profile carries a single Connect On Demand rule for any network
+  (`NEOnDemandRuleConnect`, `interfaceTypeMatch = .any`), saved with it.
+  Per-SSID or per-interface rules are not offered.
+- Turning the tunnel on arms the rule (`isOnDemandEnabled`) once the start is
+  under way. On macOS that app-initiated start is what hands the system
+  extension the secrets it keeps for the system's own starts, so the system
+  never starts a newly armed tunnel before it has them.
+- Turning it off in the app disarms the rule first and then stops the tunnel,
+  so the system does not bring it straight back. So does turning another
+  tunnel on (one tunnel is on at a time). An edit that restarts a running
+  tunnel disarms and re-arms it, and turning the switch off disarms it.
+- An armed tunnel counts as on in the app's toggles while it is down between
+  networks, shown as *On demand*.
+- The system retries a start that fails, including one that fails for good
+  (a refused key, a fingerprint mismatch), until the tunnel is turned off.
+  That is the system's on-demand behavior, as in WireGuard's apps; the last
+  error stays on the tunnel's detail.
+- On iOS the profile's secrets are readable after the first unlock since boot
+  (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), so a start before
+  that fails until the device is unlocked once.
+
 ## Building
 
 From this repo:
