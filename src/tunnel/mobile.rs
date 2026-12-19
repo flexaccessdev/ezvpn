@@ -219,7 +219,10 @@ impl MobileSession {
     /// A recoverable failure is retried with [`calculate_backoff`] on the
     /// same endpoint, like the desktop client's first attempt: a server that
     /// is down or not up yet is the ordinary case (the OS may start the
-    /// tunnel before the server is back). A permanent error (a refused key, a
+    /// tunnel before the server is back). Each retry first tells the endpoint
+    /// the network may have changed (`Endpoint::network_change`), so one made
+    /// while the network was still coming up starts over from the network as
+    /// it is. A permanent error (a refused key, a
     /// bad config) is returned at once, and `cancel` ends the connect, the
     /// endpoint's start and the attempt in flight included, with
     /// [`VpnError::Cancelled`].
@@ -292,6 +295,12 @@ impl MobileSession {
                             delay.as_secs_f64()
                         );
                         tokio::time::sleep(delay).await;
+                        // An endpoint made as the device's network came up
+                        // (an on-demand start at boot) can keep a broken view
+                        // of it, direct paths and relay alike, until iroh
+                        // re-reads the interfaces: seen on iOS, where no later
+                        // network change came to do it.
+                        endpoint.network_change().await;
                     }
                     Err(e) => return Err(e),
                 }
