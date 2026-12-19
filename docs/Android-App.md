@@ -212,15 +212,17 @@ runs unless the object is present.
   physical networks present at connect time; a new Wi-Fi/Ethernet network, or
   the loss of a baseline network, tears the session down (cellular appearing
   next to Wi-Fi, or a lingering cellular link dropping while Wi-Fi stays, is
-  ignored). The Apple app differs: it keeps the tunnel through a network change,
-  and while the new network overlaps a split-tunnel route it stands by (see
-  [Network overlap standby](Apple-App.md#network-overlap-standby)) instead of
-  disconnecting.
+  ignored). The Apple app and the desktop client differ: they keep the tunnel
+  through a network change, and while the new network overlaps a split-tunnel
+  route they stand by (see
+  [Network overlap standby](Apple-App.md#network-overlap-standby) and
+  [Split-Tunnel Overlap Standby](Architecture.md#split-tunnel-overlap-standby-client))
+  instead of disconnecting.
 - **Split-tunnel overlap refusal.** Before connecting, the service enumerates
   the on-link subnets of the current Wi-Fi/Ethernet networks and refuses to
-  start when a configured prefix overlaps one (see *Split-Tunnel Overlap
-  Refusal* in `docs/Architecture.md`). Full-tunnel routes (`/0`, `/1`) are
-  exempt.
+  start when a configured prefix overlaps one, where the Apple app and the
+  desktop client stand by (see *Split-Tunnel Overlap Standby* in
+  `docs/Architecture.md`). Full-tunnel routes (`/0`, `/1`) are exempt.
 - **Secrets.** The shared key list and each profile's own copy of its auth key
   and relay token are AES-GCM-encrypted under an `AndroidKeyStore` key in a
   private `SharedPreferences` file (the Keychain's counterpart). Public keys

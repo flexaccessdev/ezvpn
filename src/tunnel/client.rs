@@ -30,7 +30,9 @@ use crate::net::device::{
     add_bypass_route, add_routes, add_routes6_with_src, query_default_gateway,
 };
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-use crate::net::local_networks::{has_refusable_routes, local_networks, overlap_error};
+use crate::net::local_networks::{
+    LocalNetwork, has_overlap_checked_routes, local_networks, standby_reason,
+};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::runtime::{LockRole, VpnLock};
 use crate::transport::endpoint::{RelayConfig, connect_with_timeout};
@@ -382,15 +384,14 @@ impl VpnClient {
         // device or routes so nothing is set up on the fatal path.
         self.check_config_consistency(&server_info)?;
 
-        // Refuse to start when a configured split-tunnel route overlaps a
-        // network this host is currently on (iOS parity; see
-        // "Split-Tunnel Overlap Refusal (Client)" in docs/Architecture.md).
-        // Runs before any TUN/route setup so every reconnect attempt is
-        // guarded with nothing to unwind, and after the handshake so only
-        // families the server actually assigned are checked — a route for an
-        // unassigned family is never installed (see `will_add_routes` below).
-        // Default routes and their /1 halves are exempt: full tunnel is
-        // supported.
+        // Stand by when a configured split-tunnel route overlaps a network
+        // this host is currently on (Apple app parity; see "Split-Tunnel
+        // Overlap Standby (Client)" in docs/Architecture.md): the session
+        // comes up, but its split-tunnel routes stay out until no route
+        // overlaps. Checked after the handshake so only families the server
+        // actually assigned count — a route for an unassigned family is never
+        // installed (see `will_add_routes` below). Default routes and their /1
+        // halves are exempt: full tunnel is supported.
         let overlap_routes4: &[Ipv4Net] = if server_info.assigned_ip.is_some() {
             &self.config.routes
         } else {
@@ -401,9 +402,9 @@ impl VpnClient {
         } else {
             &[]
         };
-        if let Some(err) = overlap_error(overlap_routes4, overlap_routes6, &local_networks()) {
-            return Err(err);
-        }
+        // An enumeration failure fails open, like iOS: no overlap is seen.
+        let start_locals = local_networks().unwrap_or_default();
+        let mut standby = standby_reason(overlap_routes4, overlap_routes6, &start_locals);
 
         // Create TUN device
         let tun_device = self.create_tun_device(&server_info)?;
@@ -461,36 +462,25 @@ impl VpnClient {
                 _ => None,
             };
 
-        // Add custom IPv4 routes through the VPN (guard ensures cleanup on drop)
-        // Only add IPv4 routes if server provided IPv4 and client has routes configured
-        let mut active_routes: Vec<String> = Vec::new();
-        let _route_guard: Option<RouteGuard> =
-            if server_info.assigned_ip.is_some() && !self.config.routes.is_empty() {
-                active_routes = self.config.routes.iter().map(|r| r.to_string()).collect();
-                Some(add_routes(tun_device.name(), &self.config.routes).await?)
-            } else {
-                None
-            };
-
-        // Add custom IPv6 routes through the VPN (guard ensures cleanup on drop)
-        // Only add IPv6 routes if server provided IPv6 and client has routes6 configured
-        // Use the assigned IPv6 as source to ensure correct source address selection
-        // (important when client has multiple IPv6 addresses, e.g., public + VPN)
-        let mut active_routes6: Vec<String> = Vec::new();
-        let _route6_guard: Option<Route6Guard> =
-            if let Some(assigned_ip6) = server_info.assigned_ip6 {
-                if !self.config.routes6.is_empty() {
-                    active_routes6 = self.config.routes6.iter().map(|r| r.to_string()).collect();
-                    Some(
-                        add_routes6_with_src(tun_device.name(), &self.config.routes6, assigned_ip6)
-                            .await?,
-                    )
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+        // The configured routes through the VPN, for the families the server
+        // assigned (their guards remove them on drop), unless the session
+        // starts on standby.
+        let mut split_routes = SplitRoutes {
+            tun_name: tun_device.name().to_string(),
+            routes4: overlap_routes4,
+            routes6: overlap_routes6,
+            src6: server_info.assigned_ip6,
+            guard4: None,
+            guard6: None,
+        };
+        if let Some(reason) = &standby {
+            log::warn!(
+                "Standing by: {reason}; split-tunnel routes withheld until no route overlaps"
+            );
+        } else {
+            split_routes.install().await?;
+        }
+        let (active_routes, active_routes6) = split_routes.applied();
 
         let offload_status = tun_device.offload_status();
         let local_gso_enabled = offload_status.enabled;
@@ -537,6 +527,7 @@ impl VpnClient {
                 mtu: VPN_MTU,
                 routes: active_routes,
                 routes6: active_routes6,
+                standby: standby.clone(),
             },
             Arc::new(move || {
                 let conn = status_conn.clone();
@@ -558,37 +549,26 @@ impl VpnClient {
             );
         }
 
-        // Watch for the on-link networks changing underneath the running
-        // session — the come-home case: the routed subnet appears on-link and
-        // LAN traffic starts hairpinning through the tunnel, while the QUIC
-        // session may survive the network switch, so the reconnect loop's
-        // connect-time check would never re-run (see
-        // docs/Desktop-Overlap-and-Network-Change.md). On conflict the
-        // watcher records the typed refusal error and closes the connection;
-        // `run_tunnel` unwinds through its normal cleanup path and the error
-        // is surfaced below. Skipped when every configured route is
-        // full-tunnel-exempt: nothing could ever conflict. The guard aborts
-        // the watcher when `connect()` returns.
-        let overlap_detected: Arc<Mutex<Option<VpnError>>> = Arc::new(Mutex::new(None));
-        let _overlap_watch: Option<AbortOnDropTask> =
-            if has_refusable_routes(overlap_routes4, overlap_routes6) {
-                Some(spawn_local_network_overlap_watch(
-                    overlap_routes4.to_vec(),
-                    overlap_routes6.to_vec(),
-                    tun_device.name().to_string(),
-                    connection.clone(),
-                    overlap_detected.clone(),
-                ))
-            } else {
-                None
-            };
+        // Watch the on-link networks underneath the running session — the
+        // come-home case: the routed subnet appears on-link, and routing it
+        // into the tunnel would cut off the LAN (see
+        // docs/Desktop-Overlap-and-Network-Change.md). Polled here, beside
+        // `run_tunnel` rather than in a task of its own, so the split-route
+        // guards stay owned by this call and drop with it. Skipped when every
+        // configured route is full-tunnel-exempt: nothing could ever conflict.
+        let mut local_watch = has_overlap_checked_routes(overlap_routes4, overlap_routes6)
+            .then(|| LocalNetworkWatch::new(start_locals, tun_device.name().to_string()));
+        let standby_conn = connection.clone();
+        // A resume whose routes failed to install: the session is closed and
+        // this error surfaced instead of the `ConnectionLost` the close causes.
+        let mut resume_error: Option<VpnError> = None;
 
         // Run the VPN packet loop (IP packets as QUIC datagrams).
         // Hand the still-armed guard to `run_tunnel`, which disarms it only
         // after its own setup can no longer return early (past
         // `tun_device.split()`); until then the guard keeps aborting the bypass
         // task on any early exit. `run_tunnel` aborts the task when the VPN ends.
-        let result = run_tunnel(
+        let tunnel = run_tunnel(
             tun_device,
             connection,
             data_send,
@@ -597,25 +577,52 @@ impl VpnClient {
             server_addr_tx,
             local_iroh_udp_ports,
             None,
-        )
-        .await;
+        );
+        tokio::pin!(tunnel);
+        let result = loop {
+            // Polled to completion, never dropped early: `run_tunnel` aborts
+            // its spawned tasks only on its own exit.
+            let locals = tokio::select! {
+                result = &mut tunnel => break result,
+                locals = async {
+                    match local_watch.as_mut() {
+                        Some(watch) => watch.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => locals,
+            };
+            let reason = standby_reason(overlap_routes4, overlap_routes6, &locals);
+            if reason == standby {
+                continue;
+            }
+            if reason.is_some() != standby.is_some() {
+                if let Some(reason) = &reason {
+                    log::warn!("Standing by: {reason}; withdrawing split-tunnel routes");
+                    split_routes.withdraw().await;
+                } else {
+                    log::info!("Resuming: no route overlaps the local networks now");
+                    if let Err(e) = split_routes.install().await {
+                        log::error!("Could not restore the split-tunnel routes: {e}");
+                        resume_error = Some(e);
+                        local_watch = None;
+                        standby_conn.close(0u32.into(), b"split-tunnel routes not restored");
+                        continue;
+                    }
+                }
+            }
+            standby = reason;
+            let (routes, routes6) = split_routes.applied();
+            self.status.set_standby(standby.clone(), routes, routes6);
+        };
 
         // Session ended; reflect disconnection (reconnect, if enabled, will
         // publish a fresh connected status).
         self.status.set_disconnected();
 
-        // A mid-session overlap ended the session by closing the connection;
-        // surface the watcher's typed refusal (non-recoverable, so the
-        // reconnect loop exits) instead of the generic `ConnectionLost` that
-        // close produced.
-        if let Some(err) = overlap_detected
-            .lock()
-            .expect("overlap slot poisoned")
-            .take()
-        {
-            return Err(err);
+        match resume_error {
+            Some(e) => Err(e),
+            None => result,
         }
-        result
     }
 
     /// Resolve the server's `EndpointAddr`, with the custom relays (if any) as
@@ -1486,8 +1493,8 @@ impl VpnClient {
     /// Only recoverable errors trigger retries:
     /// - `ConnectionLost`, `Network`, `Signaling` → retry with backoff
     /// - `AuthenticationFailed`, `Config`, `TunDevice`, `ServerConfigChanged`,
-    ///   `RouteOverlapsLocalNetwork`, etc. → exit immediately: the same
-    ///   credential and config would fail the same way every time.
+    ///   etc. → exit immediately: the same credential and config would fail
+    ///   the same way every time.
     pub async fn run_with_reconnect(
         &self,
         endpoint: &Endpoint,
@@ -1813,51 +1820,107 @@ impl Drop for AbortOnDropTask {
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 const LOCAL_NETWORK_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Spawn the mid-session overlap watcher: poll the on-link networks and,
-/// when the set changes, re-run the split-tunnel conflict check against the
-/// same family-gated routes the connect-time check used. On conflict the
-/// session cannot safely continue, so the watcher records the typed refusal
-/// in `detected` for `connect()` to surface and closes the QUIC connection —
-/// which unwinds `run_tunnel` through its normal cleanup path (racing
-/// `run_tunnel` with a `select!` instead would leak its spawned tasks, which
-/// are aborted only on its normal exit).
-///
-/// The returned guard aborts the watcher on drop; `connect()` holds it across
-/// `run_tunnel` so the watcher never outlives the session.
+/// The configured split-tunnel routes of one session, installed while the
+/// tunnel routes and withdrawn while it stands by. Their guards remove what
+/// is installed on drop.
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-fn spawn_local_network_overlap_watch(
-    routes4: Vec<Ipv4Net>,
-    routes6: Vec<Ipv6Net>,
+struct SplitRoutes<'a> {
     tun_name: String,
-    connection: Connection,
-    detected: Arc<Mutex<Option<VpnError>>>,
-) -> AbortOnDropTask {
-    AbortOnDropTask::new(tokio::spawn(async move {
-        // The enumerator already excludes the client's own tun by the
-        // point-to-point flag (macOS/Linux); filtering by device name as well
-        // covers platforms where the flag mapping is less certain (wintun).
-        let sweep = move || {
-            let mut locals = local_networks();
-            locals.retain(|l| l.interface != tun_name);
-            locals
-        };
-        let mut last = sweep();
+    /// The IPv4 routes, empty when the server assigned no IPv4 address.
+    routes4: &'a [Ipv4Net],
+    /// The IPv6 routes, empty when the server assigned no IPv6 address.
+    routes6: &'a [Ipv6Net],
+    /// The assigned IPv6 address, the IPv6 routes' source (it keeps source
+    /// address selection right when the host has several IPv6 addresses).
+    src6: Option<Ipv6Addr>,
+    guard4: Option<RouteGuard>,
+    guard6: Option<Route6Guard>,
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+impl SplitRoutes<'_> {
+    /// Add the routes not installed yet. A family whose routes fail to add is
+    /// rolled back by `add_routes*`; the other stays as it was.
+    async fn install(&mut self) -> VpnResult<()> {
+        if self.guard4.is_none() && !self.routes4.is_empty() {
+            self.guard4 = Some(add_routes(&self.tun_name, self.routes4).await?);
+        }
+        if let Some(src6) = self.src6
+            && self.guard6.is_none()
+            && !self.routes6.is_empty()
+        {
+            self.guard6 = Some(add_routes6_with_src(&self.tun_name, self.routes6, src6).await?);
+        }
+        Ok(())
+    }
+
+    /// Remove the installed routes. The guards run the OS route commands as
+    /// they drop, so they drop off the async runtime.
+    async fn withdraw(&mut self) {
+        let guards = (self.guard4.take(), self.guard6.take());
+        if let Err(e) = tokio::task::spawn_blocking(move || drop(guards)).await {
+            log::warn!("Withdrawing the split-tunnel routes failed: {e}");
+        }
+    }
+
+    /// The configured routes now directed through the tunnel, for the status.
+    fn applied(&self) -> (Vec<String>, Vec<String>) {
+        let list =
+            |installed: bool, routes: Vec<String>| if installed { routes } else { Vec::new() };
+        (
+            list(
+                self.guard4.is_some(),
+                self.routes4.iter().map(ToString::to_string).collect(),
+            ),
+            list(
+                self.guard6.is_some(),
+                self.routes6.iter().map(ToString::to_string).collect(),
+            ),
+        )
+    }
+}
+
+/// Polls the on-link networks and reports them when they change. Polling is
+/// deliberate (see [`LOCAL_NETWORK_POLL_INTERVAL`]).
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+struct LocalNetworkWatch {
+    last: Vec<LocalNetwork>,
+    tun_name: String,
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+impl LocalNetworkWatch {
+    /// Start from `start`, the networks the session's standby decision saw.
+    fn new(start: Vec<LocalNetwork>, tun_name: String) -> Self {
+        Self {
+            last: start,
+            tun_name,
+        }
+    }
+
+    /// Wait for the next poll at which the on-link networks differ from the
+    /// last ones reported, and return them. Cancel-safe: dropping it between
+    /// polls loses nothing.
+    async fn changed(&mut self) -> Vec<LocalNetwork> {
         loop {
             tokio::time::sleep(LOCAL_NETWORK_POLL_INTERVAL).await;
-            let locals = sweep();
-            if locals == last {
+            // A failed enumeration keeps the last networks, and with them
+            // the standby decision, until a later poll succeeds.
+            let Some(mut locals) = local_networks() else {
                 continue;
-            }
-            log::debug!("On-link networks changed: {:?}", locals);
-            last = locals;
-            if let Some(err) = overlap_error(&routes4, &routes6, &last) {
-                log::error!("Local network conflict appeared mid-session: {}", err);
-                *detected.lock().expect("overlap slot poisoned") = Some(err);
-                connection.close(0u32.into(), b"split-tunnel route overlaps local network");
-                return;
+            };
+            // The enumerator already excludes the client's own tun by the
+            // point-to-point flag (macOS/Linux); filtering by device name as
+            // well covers platforms where the flag mapping is less certain
+            // (wintun).
+            locals.retain(|l| l.interface != self.tun_name);
+            if locals != self.last {
+                log::debug!("On-link networks changed: {:?}", locals);
+                self.last = locals.clone();
+                return locals;
             }
         }
-    }))
+    }
 }
 
 /// Run the bypass route manager task.

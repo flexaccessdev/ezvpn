@@ -1,13 +1,12 @@
-//! On-link local-network enumeration and the connect-time split-tunnel
-//! overlap check — the desktop port of ezvpn-apple
-//! `TunnelCore/LocalNetworks.swift`.
+//! On-link local-network enumeration and the split-tunnel overlap check —
+//! the desktop port of ezvpn-apple `TunnelCore/LocalNetworks.swift`.
 //!
 //! Routing a subnet the host is currently on into the tunnel would cut off
 //! on-link hosts, including the gateway carrying the tunnel's own underlay,
-//! so `VpnClient::connect` refuses to start on a conflict (see
-//! "Split-Tunnel Overlap Refusal (Client)" in `docs/Architecture.md`).
+//! so `VpnClient::connect` stands by on a conflict: the session stays up
+//! without its split-tunnel routes until no route overlaps (see
+//! "Split-Tunnel Overlap Standby (Client)" in `docs/Architecture.md`).
 
-use crate::error::VpnError;
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use std::net::IpAddr;
 
@@ -15,7 +14,7 @@ use std::net::IpAddr;
 /// routes and the `/1` half-routes `expand_default_route*` installs — and are
 /// exempt from the overlap check. Full tunnel relies on connected-route
 /// specificity plus the global-scope bypass set; only a *specific* routed
-/// prefix overlapping an on-link subnet is refused. The Apple and Android apps
+/// prefix overlapping an on-link subnet puts the tunnel on standby. The Apple and Android apps
 /// exempt the same prefixes (`fullTunnelMaxPrefix` in ezvpn-apple `TunnelCore`,
 /// `FULL_TUNNEL_MAX_PREFIX` in ezvpn-android `tunnelcore`).
 const EXEMPT_MAX_PREFIX_LEN: u8 = 1;
@@ -29,7 +28,7 @@ const EXEMPT_MAX_PREFIX_LEN: u8 = 1;
 /// starts after the previous device was dropped).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalNetwork {
-    /// Interface name (e.g. "en0"), for the refusal message.
+    /// Interface name (e.g. "en0"), for the standby reason.
     pub interface: String,
     /// The on-link subnet, host bits zeroed.
     pub net: IpNet,
@@ -49,16 +48,17 @@ impl LocalNetwork {
 /// Enumerate the on-link networks of every active broadcast interface.
 /// Loopback, point-to-point, not-running, and IPv6 link-local entries are
 /// excluded: none of them describe a routable local subnet. On enumeration
-/// failure this logs and returns an empty list (fail open, like iOS).
-pub fn local_networks() -> Vec<LocalNetwork> {
+/// failure this logs and returns `None`, so a caller can tell it apart from
+/// a host on no network.
+pub fn local_networks() -> Option<Vec<LocalNetwork>> {
     let ifaces = match if_addrs::get_if_addrs() {
         Ok(ifaces) => ifaces,
         Err(e) => {
             log::warn!("Failed to enumerate network interfaces: {}", e);
-            return Vec::new();
+            return None;
         }
     };
-    ifaces
+    let locals = ifaces
         .iter()
         .filter(|iface| iface.is_oper_up() && !iface.is_loopback() && !iface.is_p2p())
         .filter_map(|iface| {
@@ -77,7 +77,8 @@ pub fn local_networks() -> Vec<LocalNetwork> {
             };
             LocalNetwork::new(&iface.name, ip, prefix_len)
         })
-        .collect()
+        .collect();
+    Some(locals)
 }
 
 /// The first configured split-tunnel route that overlaps a network the host
@@ -101,27 +102,26 @@ pub fn split_tunnel_conflict(
     None
 }
 
-/// [`split_tunnel_conflict`] mapped to the typed refusal error. Shared by the
-/// connect-time check and the mid-session watcher so both surface the exact
-/// same error for a given conflict.
-pub fn overlap_error(
+/// Why the tunnel stands by, as the status and the log show it: the first
+/// conflict [`split_tunnel_conflict`] finds, in the same words as the Apple
+/// app's reason. `None` while no route overlaps.
+pub fn standby_reason(
     routes: &[Ipv4Net],
     routes6: &[Ipv6Net],
     locals: &[LocalNetwork],
-) -> Option<VpnError> {
+) -> Option<String> {
     split_tunnel_conflict(routes, routes6, locals).map(|(route, local)| {
-        VpnError::RouteOverlapsLocalNetwork {
-            route,
-            local: local.net,
-            interface: local.interface,
-        }
+        format!(
+            "split-tunnel route {route} overlaps current network {} on {}",
+            local.net, local.interface
+        )
     })
 }
 
 /// Whether any configured route is subject to the overlap check at all (i.e.
-/// not full-tunnel-exempt). When false the mid-session watcher has nothing
-/// that could ever conflict and need not run.
-pub fn has_refusable_routes(routes: &[Ipv4Net], routes6: &[Ipv6Net]) -> bool {
+/// not full-tunnel-exempt). When false nothing could ever put the tunnel on
+/// standby, so the local networks need no watching.
+pub fn has_overlap_checked_routes(routes: &[Ipv4Net], routes6: &[Ipv6Net]) -> bool {
     routes
         .iter()
         .any(|r| r.prefix_len() > EXEMPT_MAX_PREFIX_LEN)
@@ -236,26 +236,26 @@ mod tests {
     }
 
     #[test]
-    fn test_overlap_error_maps_conflict_to_typed_error() {
-        let err = overlap_error(&v4(&["192.168.0.0/16"]), &[], &home()).unwrap();
+    fn test_standby_reason_names_route_network_and_interface() {
         assert_eq!(
-            err.to_string(),
-            "refusing to start: split-tunnel route 192.168.0.0/16 \
-             overlaps current network 192.168.1.0/24 on en0"
+            standby_reason(&v4(&["192.168.0.0/16"]), &[], &home()).as_deref(),
+            Some(
+                "split-tunnel route 192.168.0.0/16 overlaps current network 192.168.1.0/24 on en0"
+            )
         );
-        assert!(overlap_error(&v4(&["10.0.0.0/8"]), &[], &home()).is_none());
+        assert_eq!(standby_reason(&v4(&["10.0.0.0/8"]), &[], &home()), None);
     }
 
     #[test]
-    fn test_has_refusable_routes() {
-        assert!(!has_refusable_routes(&[], &[]));
-        // Full-tunnel prefixes are exempt, so nothing is refusable.
-        assert!(!has_refusable_routes(
+    fn test_has_overlap_checked_routes() {
+        assert!(!has_overlap_checked_routes(&[], &[]));
+        // Full-tunnel prefixes are exempt, so nothing is checked.
+        assert!(!has_overlap_checked_routes(
             &v4(&["0.0.0.0/0", "0.0.0.0/1", "128.0.0.0/1"]),
             &v6(&["::/0", "::/1", "8000::/1"])
         ));
-        assert!(has_refusable_routes(&v4(&["10.0.0.0/8"]), &[]));
-        assert!(has_refusable_routes(&[], &v6(&["fd00::/8"])));
+        assert!(has_overlap_checked_routes(&v4(&["10.0.0.0/8"]), &[]));
+        assert!(has_overlap_checked_routes(&[], &v6(&["fd00::/8"])));
     }
 
     #[test]
@@ -269,7 +269,7 @@ mod tests {
     // with no active interfaces, so safe under CI variability.
     #[test]
     fn test_live_local_networks_exclude_non_routable() {
-        for ln in local_networks() {
+        for ln in local_networks().expect("interfaces enumerate") {
             assert!(!ln.net.addr().is_loopback(), "loopback leaked: {:?}", ln);
             if let IpNet::V6(net) = ln.net {
                 assert!(

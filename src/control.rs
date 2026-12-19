@@ -180,12 +180,19 @@ pub struct ClientStatus {
     pub gateway6: Option<String>,
     /// Tunnel MTU (the fixed protocol constant, shown while connected).
     pub mtu: Option<u16>,
-    /// IPv4 routes (CIDRs) directed through the tunnel for this session.
+    /// IPv4 routes (CIDRs) directed through the tunnel for this session; empty
+    /// on standby.
     #[serde(default)]
     pub routes: Vec<String>,
-    /// IPv6 routes (CIDRs) directed through the tunnel for this session.
+    /// IPv6 routes (CIDRs) directed through the tunnel for this session; empty
+    /// on standby.
     #[serde(default)]
     pub routes6: Vec<String>,
+    /// Why the connected tunnel is on standby: a split-tunnel route overlaps a
+    /// network the host is on, so the session stays up with its split-tunnel
+    /// routes withdrawn until no route overlaps. `None` while it routes.
+    #[serde(default)]
+    pub standby: Option<String>,
     /// iroh connection path(s) to the server (direct/relay, addresses).
     pub connection: Option<String>,
     /// Configured custom relay URLs and their latest endpoint health. Empty
@@ -221,6 +228,8 @@ pub struct ClientConnectedInfo {
     pub routes: Vec<String>,
     /// IPv6 routes (CIDRs) actually directed through the tunnel.
     pub routes6: Vec<String>,
+    /// Why the tunnel is on standby (see [`ClientStatus::standby`]).
+    pub standby: Option<String>,
 }
 
 /// Async probe that returns a live description of the current connection path(s)
@@ -371,6 +380,18 @@ impl ClientStatusHandle {
         guard.reconnect = ReconnectState::default();
         drop(guard);
         self.emit(ClientEvent::Connected);
+    }
+
+    /// Record that the connected tunnel went on standby (`reason`) or came off
+    /// it (`None`), with the routes now directed through the tunnel.
+    pub fn set_standby(&self, reason: Option<String>, routes: Vec<String>, routes6: Vec<String>) {
+        let mut guard = self.inner.write().expect("client status lock poisoned");
+        if !guard.connected {
+            return;
+        }
+        guard.info.standby = reason;
+        guard.info.routes = routes;
+        guard.info.routes6 = routes6;
     }
 
     /// Mark the client disconnected (e.g. tunnel ended, awaiting reconnect).
@@ -547,6 +568,7 @@ impl ClientStatusHandle {
             mtu: connected.then_some(info.mtu),
             routes: info.routes,
             routes6: info.routes6,
+            standby: info.standby,
             connection: None,
             custom_relays: Vec::new(),
             bypass_addrs: bypass_probe.map(|p| p()).unwrap_or_default(),
@@ -1008,6 +1030,10 @@ fn print_client_text(c: &ClientStatus) {
         }
     }
     if c.state == "connected" {
+        if let Some(reason) = &c.standby {
+            println!("Standby:        {reason}");
+            println!("                (routes withdrawn until no route overlaps)");
+        }
         println!("Mode:           {}", c.mode);
         println!("VPN IPv4:       {}", fmt_opt(&c.assigned_ip));
         println!("Network:        {}", fmt_opt(&c.network));
@@ -1106,6 +1132,53 @@ mod tests {
             StatusSnapshot::Client(status) => status,
             _ => panic!("expected client snapshot"),
         }
+    }
+
+    #[tokio::test]
+    async fn client_handle_tracks_standby() {
+        let handle = ClientStatusHandle::new("default".into(), "server-node".into(), 1);
+        let probe: ConnectionProbe = Arc::new(|| {
+            Box::pin(async {
+                ConnectionSnapshot {
+                    description: String::new(),
+                    paths: Vec::new(),
+                    custom_relays: Vec::new(),
+                }
+            })
+        });
+        // Ignored while disconnected: there is no session to stand by.
+        handle.set_standby(Some("overlap".into()), Vec::new(), Vec::new());
+        assert_eq!(full_status(&handle).await.standby, None);
+
+        // A tunnel that starts on standby: connected, no routes.
+        handle.set_connected(
+            ClientConnectedInfo {
+                assigned_ip: Some("10.0.0.2".into()),
+                standby: Some("overlap".into()),
+                ..Default::default()
+            },
+            probe,
+            None,
+        );
+        let snap = full_status(&handle).await;
+        assert_eq!(snap.state, "connected");
+        assert_eq!(snap.standby.as_deref(), Some("overlap"));
+        assert!(snap.routes.is_empty());
+
+        // Resuming reports the routes, and standby going on again clears them.
+        handle.set_standby(None, vec!["10.1.0.0/16".into()], vec!["fd00::/8".into()]);
+        let snap = full_status(&handle).await;
+        assert_eq!(snap.standby, None);
+        assert_eq!(snap.routes, vec!["10.1.0.0/16".to_string()]);
+        assert_eq!(snap.routes6, vec!["fd00::/8".to_string()]);
+        handle.set_standby(Some("other overlap".into()), Vec::new(), Vec::new());
+        let snap = full_status(&handle).await;
+        assert_eq!(snap.standby.as_deref(), Some("other overlap"));
+        assert!(snap.routes.is_empty() && snap.routes6.is_empty());
+
+        // A session that ends leaves no standby behind.
+        handle.set_disconnected();
+        assert_eq!(full_status(&handle).await.standby, None);
     }
 
     #[tokio::test]
