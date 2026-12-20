@@ -131,20 +131,27 @@ The config and result JSON are the shapes documented in
 ```
 ezvpn app (Compose)          EzvpnVpnService (same process)
   TunnelsManager.connect ──▶  startService → worker thread:
-                                EzvpnNative.connect(json) ──▶ libezvpn (iroh connect + handshake)
+                                cancel = EzvpnNative.connectCancelNew()
+                              connect thread:
+                                EzvpnNative.connect(json, cancel) ──▶ libezvpn (iroh connect + handshake, retried)
+                              worker thread, once connect returns:
+                                EzvpnNative.connectCancelFree(cancel)
                                 TunnelPlan.from(netConfig)    (tunnelcore: routes, bypass, DNS, families)
                                 Builder…establish() → fd
                                 EzvpnNative.run(handle, fd) ─▶ data loop (+ DNS forwarder)
                                 every second: EzvpnNative.state(handle)
   state: StateFlow  ◀──────── onConnected / onReconnecting / onDisconnected
-  disconnect ───────────────▶ EzvpnNative.stop(handle); close fd
+  disconnect ───────────────▶ before a handle: EzvpnNative.connectCancel(cancel)
+                              with one: EzvpnNative.stop(handle); close fd
 ```
 
-`connect` blocks for the handshake and runs on its own thread; everything that
-touches the session (the connect continuation, stop, the state poll, path
-queries) is serialized on one worker thread so a handle is never stopped twice.
-A disconnect that lands while a connect is in flight is honored when the
-handshake returns. `reconnecting` shows as *Reconnecting…*; `reconfigure` (the
+`connect` blocks for the handshake, retrying while the server is unreachable,
+and runs on its own thread; everything that touches the session (the connect
+continuation, stop, the state poll, path queries) is serialized on one worker
+thread so a handle is never stopped twice. A disconnect that lands while a
+connect is in flight cancels it through its `cancel` (`connect` then throws
+"Connect cancelled"); a handle that the connect returns all the same, once the
+session was stopped, is stopped on the worker. `reconnecting` shows as *Reconnecting…*; `reconfigure` (the
 server handed back different addresses) makes the service stop the handle and
 connect afresh on a new interface, like the Apple extension; `ended` tears the
 session down. No foreground notification is used: the system binds the
