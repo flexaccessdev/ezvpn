@@ -126,8 +126,10 @@ desktop bootstrap (`add_iroh_bypass_routes`): it resolves every relay the
 endpoint may use (the configured relay URLs, or the default relay map) and adds
 the server's handshake-advertised underlay candidate addresses (`server_addrs`),
 then intersects that candidate set with the effective routed prefixes — the
-configured routes plus the assigned interface subnets, which the extension
-always routes. Each **global-scope** overlap (public IPv4, GUA IPv6 — e.g. an
+configured routes plus the server's advertised gateway host prefixes (`/32`,
+`/128`), which the extension always routes. The assigned address itself has a
+host mask, so it adds no on-link subnet; the gateway gets its own host route
+(`ipv4InterfaceRoutes` / `ipv6InterfaceRoutes` in the extension). Each **global-scope** overlap (public IPv4, GUA IPv6 — e.g. an
 AWS egress-only address) is returned as a host route (`/32` / `/128`) and the
 extension applies them as `excludedRoutes`, so the OS keeps those packets on
 the underlay (Wi-Fi/cellular).
