@@ -186,6 +186,9 @@ pub async fn create_session_endpoint(
     identity: &SessionIdentity,
     closes: Option<&PendingCloses>,
 ) -> Result<Endpoint> {
+    // An endpoint resets its resolver when the network changes, but there was
+    // none to do so while the session was suspended.
+    identity.dns.reset();
     let builder = client_builder(relay_config, exclude_direct_paths)?
         .secret_key(identity.secret.clone())
         .dns_resolver(identity.dns.clone());

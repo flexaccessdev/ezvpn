@@ -1552,14 +1552,15 @@ impl VpnServer {
 
         // The stream stays open past the response, as the control stream. A
         // client that does not take the response never becomes a session, so
-        // what was assigned to it goes back to the pools here.
+        // what was assigned to it goes back to the pools here: kept, as it may
+        // be a suspended client's own address, which that will ask for again.
         if let Err(e) = pending.reply(&mut send, &response).await {
             self.release_addresses(
                 remote_id,
                 device_id,
                 assigned_ip.is_some(),
                 assigned_ip6.is_some(),
-                Release::Free,
+                Release::Kept,
             )
             .await;
             return Err(e);

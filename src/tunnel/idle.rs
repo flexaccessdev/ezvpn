@@ -49,7 +49,7 @@ pub(crate) struct Activity {
 }
 
 impl Activity {
-    /// Counts as used now.
+    /// Counts as used now, so before any hint to come.
     pub(crate) fn new() -> Self {
         Self {
             start: Instant::now(),
@@ -92,10 +92,13 @@ impl SuspendHint {
         self.0.send_replace(Some(Instant::now()));
     }
 
-    /// Wait until the tunnel has been unused for long enough to suspend it.
+    /// Wait until the tunnel has been unused for long enough to suspend it,
+    /// counted from this call at the earliest: a session that has just been
+    /// connected first gets to carry what waits for it.
     pub(crate) async fn unused(&self, activity: &Activity) {
         // The sender lives in `self`, so `changed` below never fails.
         let mut hints = self.0.subscribe();
+        let start = Instant::now();
         loop {
             let last = activity.last();
             let hinted = hints.borrow_and_update().is_some_and(|at| at >= last);
@@ -106,7 +109,7 @@ impl SuspendHint {
             };
             tokio::select! {
                 _ = hints.changed() => {}
-                () = tokio::time::sleep_until(last + limit) => {
+                () = tokio::time::sleep_until(last.max(start) + limit) => {
                     if activity.last() == last {
                         return;
                     }
@@ -230,6 +233,20 @@ mod tests {
         hint.hint();
         waiting.await.unwrap();
         assert!(start.elapsed() < Duration::from_secs(31));
+    }
+
+    /// As when the hint comes before the tunnel runs, or during a reconnect.
+    #[tokio::test(start_paused = true)]
+    async fn a_hint_from_before_the_wait_counts() {
+        let activity = Activity::new();
+        let hint = SuspendHint::default();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        hint.hint();
+        tokio::time::sleep(QUIET_SUSPEND_AFTER * 2).await;
+        let start = Instant::now();
+        hint.unused(&activity).await;
+        assert!(start.elapsed() >= QUIET_SUSPEND_AFTER, "no time to be used");
+        assert!(start.elapsed() < QUIET_SUSPEND_AFTER * 2);
     }
 
     #[tokio::test(start_paused = true)]

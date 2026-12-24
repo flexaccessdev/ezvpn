@@ -177,25 +177,6 @@ pub struct MobileNetworkConfig {
     pub excluded_routes6: Vec<String>,
 }
 
-impl MobileNetworkConfig {
-    /// Whether an interface configured with `self` serves a session with
-    /// `other` as well: the same but for bypass routes it no longer needs.
-    /// Those come from what the relays and the server resolve to at the time,
-    /// so one can be missing after a resume; a new one is a change, as it
-    /// would leave the transport routed into the tunnel.
-    fn serves(&self, other: &Self) -> bool {
-        let has = |all: &[String], some: &[String]| some.iter().all(|route| all.contains(route));
-        let same = Self {
-            excluded_routes: self.excluded_routes.clone(),
-            excluded_routes6: self.excluded_routes6.clone(),
-            ..other.clone()
-        };
-        *self == same
-            && has(&self.excluded_routes, &other.excluded_routes)
-            && has(&self.excluded_routes6, &other.excluded_routes6)
-    }
-}
-
 /// One connected, handshaked server session: what a reconnect replaces.
 struct Link {
     connection: Connection,
@@ -341,6 +322,9 @@ pub struct MobileSession {
     dns_proxy: Option<DnsProxyConfig>,
     /// The app's hints, with [`MobileConfig::suspend_when_idle`].
     suspend: Option<SuspendHint>,
+    /// When the tunnel was last used, for `suspend`. Kept across reconnects,
+    /// so that a hint given while none runs is heeded by the next one.
+    activity: Arc<Activity>,
 }
 
 /// How one session of [`MobileSession::run`] ended.
@@ -448,6 +432,7 @@ impl MobileSession {
             link,
             dns_proxy: cfg.dns_proxy,
             suspend: cfg.suspend_when_idle.then(SuspendHint::default),
+            activity: Arc::new(Activity::new()),
         })
     }
 
@@ -512,6 +497,7 @@ impl MobileSession {
             mut link,
             dns_proxy,
             suspend,
+            activity,
         } = self;
         let applied = link.network_config();
         let mut tun_fd = tun_fd;
@@ -535,7 +521,6 @@ impl MobileSession {
                 })?;
             let local_iroh_udp_ports: Arc<HashSet<u16>> =
                 Arc::new(collect_local_iroh_udp_ports(&dialer.endpoint().await?));
-            let activity = Arc::new(Activity::new());
             let (swapper, swaps) = TunSwaps::channel();
             let connection = link.connection.clone();
             if suspend.is_some() {
@@ -619,6 +604,7 @@ impl MobileSession {
                     dialer.close().await;
                     log::info!("Tunnel unused; session suspended");
                     let packet = next_packet(&mut tun_fd, tun_fds.as_ref(), Queued::Keep).await?;
+                    activity.touch();
                     log::info!("Tunnel in use again; resuming the session");
                     first = Some(packet);
                 }
@@ -657,6 +643,7 @@ impl MobileSession {
                             first = Some(
                                 next_packet(&mut tun_fd, tun_fds.as_ref(), Queued::Drop).await?,
                             );
+                            activity.touch();
                         }
                     }
                     Err(e) => return Err(e),
@@ -664,7 +651,7 @@ impl MobileSession {
             };
 
             let params = link.network_config();
-            if !applied.serves(&params) {
+            if params != applied {
                 // The interface was configured for the old parameters. Release
                 // the new session's lease now; the caller reconnects afresh.
                 link.connection.close(0u32.into(), b"client reconfiguring");
