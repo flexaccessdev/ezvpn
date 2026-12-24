@@ -89,7 +89,7 @@ pub fn secret_to_endpoint_id(secret: &SecretKey) -> EndpointId {
 
 /// The shared base builder with ezvpn's QUIC transport tuning for `side`.
 /// Only a server publishes its address. ezvpn runs no mDNS (the shared
-/// crate's `mdns` feature is off), and never relay-only.
+/// crate's `mdns` feature is off).
 fn base_builder(relay_config: &RelayConfig, side: Side) -> Result<EndpointBuilder> {
     Ok(endpoint_builder(
         relay_config,
@@ -102,11 +102,23 @@ fn base_builder(relay_config: &RelayConfig, side: Side) -> Result<EndpointBuilde
 }
 
 /// A server endpoint builder: persistent identity (published on the default
-/// relays) and the VPN ALPN.
-fn server_builder(relay_config: &RelayConfig, secret: SecretKey) -> Result<EndpointBuilder> {
-    Ok(base_builder(relay_config, Side::Server)?
+/// relays) and the VPN ALPN. With `relay_only` it has no direct paths. Not the
+/// shared crate's own relay-only mode, which publishes nothing either, so that
+/// clients could not find the server on the default relays.
+fn server_builder(
+    relay_config: &RelayConfig,
+    secret: SecretKey,
+    relay_only: bool,
+) -> Result<EndpointBuilder> {
+    let builder = base_builder(relay_config, Side::Server)?
         .alpns(vec![VPN_ALPN.to_vec()])
-        .secret_key(secret))
+        .secret_key(secret);
+    Ok(if relay_only {
+        log::info!("Relay-only: no direct paths");
+        builder.clear_ip_transports()
+    } else {
+        builder
+    })
 }
 
 /// Create the VPN server's iroh endpoint with its persistent identity.
@@ -129,9 +141,11 @@ fn server_builder(relay_config: &RelayConfig, secret: SecretKey) -> Result<Endpo
 pub async fn create_server_endpoint(
     relay_config: &RelayConfig,
     secret: SecretKey,
+    relay_only: bool,
     closes: &PendingCloses,
 ) -> Result<CreatedEndpoint> {
-    Ok(create_endpoint(relay_config, server_builder(relay_config, secret)?, closes).await?)
+    let builder = server_builder(relay_config, secret, relay_only)?;
+    Ok(create_endpoint(relay_config, builder, closes).await?)
 }
 
 /// Create a client endpoint: ephemeral identity, never published (the client

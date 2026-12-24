@@ -155,6 +155,12 @@ enum ServerAction {
         #[arg(long)]
         default_config: bool,
 
+        /// For testing: take connections through the relays only, with no
+        /// direct paths. Not a config file setting, so that it is not left on
+        /// by accident. The default relays are rate-limited.
+        #[arg(long)]
+        relay_only: bool,
+
         #[command(flatten)]
         congestion: CongestionArgs,
     },
@@ -494,6 +500,7 @@ async fn run_async(command: Command) -> Result<()> {
                 ServerAction::Start {
                     config,
                     default_config,
+                    relay_only,
                     congestion,
                 },
         } => {
@@ -521,7 +528,7 @@ async fn run_async(command: Command) -> Result<()> {
             // Build resolved config from config file
             let resolved = ResolvedVpnServerConfig::from_config(&cfg)?;
 
-            run_vpn_server(resolved).await
+            run_vpn_server(resolved, relay_only).await
         }
         Command::Server {
             action: ServerAction::Status { json },
@@ -1094,7 +1101,7 @@ const NO_AUTHORIZED_CLIENTS_WARNING: &str = "No authorized clients: every client
      authorized_clients_file names.";
 
 /// Run VPN server.
-async fn run_vpn_server(resolved: ResolvedVpnServerConfig) -> Result<()> {
+async fn run_vpn_server(resolved: ResolvedVpnServerConfig, relay_only: bool) -> Result<()> {
     // Parse IPv4 network CIDR (optional, for IPv6-only servers)
     let network: Option<Ipv4Net> = resolved
         .network
@@ -1193,7 +1200,8 @@ async fn run_vpn_server(resolved: ResolvedVpnServerConfig) -> Result<()> {
     // start that fails returns its error.
     let closes = PendingCloses::new();
     let CreatedEndpoint { endpoint, relays } =
-        match create_server_endpoint(&resolved.relay_config, secret_key, &closes).await {
+        match create_server_endpoint(&resolved.relay_config, secret_key, relay_only, &closes).await
+        {
             Ok(created) => created,
             Err(e) => {
                 close_failed_start(None, &closes).await;

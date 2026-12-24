@@ -926,6 +926,13 @@ sequenceDiagram
 - Jitter: 0-500ms added to prevent thundering herd
 - Counter reset: a tunnel that came up resets the consecutive-failure count, so the drop that ends it is the first failure of a fresh series (1s backoff)
 
+### Relay-Only Server (Testing)
+
+`server start --relay-only` leaves the server's endpoint without direct paths,
+so every client reaches it through a relay: a way to test the relay path without
+blocking UDP. It works with the default relays, which are rate-limited, as well
+as with custom ones. It is a flag only, not a config file setting.
+
 ### Relay Failover (Server, Custom Relays)
 
 Implemented in the shared
