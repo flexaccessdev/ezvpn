@@ -542,6 +542,9 @@ impl MobileSession {
                 }),
             );
             tokio::pin!(tunnel);
+            // Like `unused`, a loss counts from here at the earliest: opening
+            // the session may have taken longer than it takes to go quiet.
+            let started = Instant::now();
             let unused = unused(suspend.as_ref(), &activity);
             tokio::pin!(unused);
             // Set once we close the session ourselves, and then what comes of
@@ -585,7 +588,7 @@ impl MobileSession {
                 (None, Err(lost)) => {
                     let idle = suspend.is_some()
                         && lost.is_recoverable()
-                        && activity.last().elapsed() >= QUIET_SUSPEND_AFTER;
+                        && activity.last().max(started).elapsed() >= QUIET_SUSPEND_AFTER;
                     if idle {
                         log::info!("Session lost while unused: {lost}");
                         SessionEnd::Unused

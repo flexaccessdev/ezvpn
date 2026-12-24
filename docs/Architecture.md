@@ -780,7 +780,11 @@ under the same iroh identity with its interface, and its apps' connections,
 still on that address, so the address is kept for it for up to 24 h
 (`KEPT_ADDRESS_HOLD`). Other clients get addresses that were given up, then new
 ones, and one that is kept, the oldest first, only when the pool has no other: a
-kept address never makes the server refuse a client. The mobile session suspends
+kept address never makes the server refuse a client. An address assigned in a
+handshake whose reply failed is kept too, without telling a returning client from
+a new one. So in a pool with no other address left, a client that never got
+through can cost a suspended one its address, which then reconfigures its
+interface once when it resumes. The mobile session suspends
 itself while unused on iOS (see [Apple-App.md](Apple-App.md#idle-suspend-ios)).
 Desktop clients take a new identity with each process, so for them this matters
 only between reconnects.
