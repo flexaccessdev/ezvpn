@@ -98,11 +98,15 @@ shapes in [`ios/ezvpn.h`](../ios/ezvpn.h)):
    afresh and re-applies them).
 3. `ezvpn_stop(handle)` — tear down and free the handle.
 
+With `suspend_when_idle` in the config, `ezvpn_suspend(handle)` says that nobody
+is waiting for the tunnel (see [Idle suspend](#idle-suspend-ios)).
+
 Plus one optional debug readout: `ezvpn_conn_path(handle, out_buf, out_len)` —
 a point-in-time JSON snapshot of the live iroh path(s) (direct/relay, RTT,
 which is selected), mirroring `ezvpn client status`. The app surfaces it as the
 "Connection path" sheet; callable any time between connect and stop, empty
-while no path is established.
+while no path is established, with `suspended` true if that is because the
+session is suspended.
 
 ```
 EzvpnApp (SwiftUI)            PacketTunnel (NEPacketTunnelProvider)
@@ -168,9 +172,12 @@ when it applies a session's network settings, and again on every path update
 whether the tunnel is starting or already running. On
 standby the interface carries the session's addresses and MTU only: no
 included or excluded routes and no DNS, so the local network works normally.
-When no route overlaps any more, the extension applies the full settings. The
-QUIC session stays up throughout, so resuming takes no reconnect, and the
-core's in-place reconnect keeps running while on standby.
+When no route overlaps any more, the extension applies the full settings. On
+macOS the QUIC session stays up throughout, so resuming takes no reconnect, and
+the core's in-place reconnect keeps running while on standby. On iOS the session
+is suspended seconds after standby begins (see
+[Idle suspend](#idle-suspend-ios)), and opens again with the first packet after
+it.
 
 The OS shows standby as reasserting. The app tells it apart from a reconnect by
 the `standby` reason in the runtime-configuration reply (provider message byte
@@ -179,8 +186,52 @@ that reason. A session the server makes reconnect afresh (`RECONFIGURE`) on an
 overlapping network comes up on standby too.
 
 Darwin still sends replies from the tunnel's own address back through the
-tunnel on standby, so the device keeps answering pings to its VPN address. Only
+tunnel on standby, so a Mac keeps answering pings to its VPN address. Only
 traffic the device starts follows the (now empty) tunnel routes.
+
+## Idle suspend (iOS)
+
+A connected session is never quiet: iroh pings every path every 5 s from both
+ends, the relay connection is pinged about every 15 s by both of its ends, the
+NAT mapping is probed again every 20–26 s, and the heartbeat runs every 10 s.
+Over a minute with no traffic that came to about 300 packets and 120 CPU
+wakeups. On a phone each one brings the radio out of its low-power state, where
+cellular then keeps it for several seconds, so an unused tunnel would hold it up
+all day. Longer intervals would not end that, since the relay's pings are the
+relay's.
+
+So the iOS extension sets `suspend_when_idle`, and the core closes the session
+and its iroh endpoint while nothing uses the tunnel. No socket or timer is left,
+only the wait for a packet on the `utun`. The interface and its routes stay, and
+the OS shows the tunnel as connected.
+
+- **When**: after 2 min without a packet in either direction
+  (`IDLE_SUSPEND_AFTER`), or 5 s (`QUIET_SUSPEND_AFTER`) once the extension has
+  called `ezvpn_suspend`, which it does when the device goes to sleep and when
+  [standby](#network-overlap-standby) begins. Multicast, broadcast and
+  link-local packets are not use (`tunnel/idle.rs`).
+- **Resume**: the next packet into the tunnel opens a new endpoint under the same
+  key and device id, which dials the paths the last session had, without waiting
+  to come online first, and is itself the first packet sent. This took 40–60 ms
+  to a server a few milliseconds away; it is a few round trips, and some 3 s when
+  no such path is known. Names the endpoint resolves fall back on their last
+  answer (`transport/dns.rs`), since the system's resolver is one that only the
+  tunnel reaches when the profile sends all DNS into it (DNS servers without
+  match domains) or a full tunnel captures the network's resolver. With match
+  domains, the endpoint goes on using the network's own resolver.
+- **Address**: the server keeps it for the client (see
+  [Architecture.md](Architecture.md#mutual-authentication)), so the interface
+  settings still hold. If it cannot, the resume ends in the usual
+  `RECONFIGURE`.
+- **Lost sessions**: one lost while unused (the device slept through it) is left
+  suspended, and opens again with the next packet. Only packets count as use, so
+  this includes one lost right after a resume that took more than 5 s. One that
+  cannot be connected again reports `RECONNECTING` as ever, but makes each
+  further attempt only when a packet asks for the tunnel.
+- **The cost**: a suspended device cannot be reached from the server's side, as a
+  WireGuard peer without a persistent keepalive cannot.
+
+It is off on macOS, and on Android, whose service does not set it.
 
 ## Connect on demand
 

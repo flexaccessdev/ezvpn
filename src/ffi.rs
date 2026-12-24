@@ -16,6 +16,9 @@
 //!    tunnel down instead of staying "connected" over a dead session.
 //! 3. [`ezvpn_stop`] — abort the loop, close the endpoint, free the handle.
 //!
+//! [`ezvpn_suspend`] tells a tunnel configured with `suspend_when_idle` that
+//! nobody is waiting for it, so that it need not wait out the idle time.
+//!
 //! [`ezvpn_conn_path`] is an optional debug readout: an on-demand snapshot of
 //! the live iroh path(s) (relay/direct), mirroring `ezvpn client status`.
 //!
@@ -42,6 +45,9 @@
 //! relays behind a Cloudflare Tunnel or another HTTP-only front, which
 //! otherwise delay each connect by up to 3 s. Like the token, it is rejected
 //! with the default relays, whichever value it has.
+//! `suspend_when_idle` (default false) closes the session while nothing uses
+//! the tunnel and opens it again on the next packet the device sends into it
+//! (see [`crate::tunnel::mobile`]); it is rejected together with `dns_proxy`.
 //!
 //! ```json
 //! {
@@ -52,7 +58,8 @@
 //!   "relay_auth_token": "<optional shared relay bearer token>",
 //!   "relay_quic_addr_discovery": null,
 //!   "routes": ["10.0.0.0/8"],
-//!   "routes6": ["fd00::/8"]
+//!   "routes6": ["fd00::/8"],
+//!   "suspend_when_idle": false
 //! }
 //! ```
 //!
@@ -90,11 +97,12 @@ use serde::Deserialize;
 use crate::error::{VpnError, VpnResult};
 pub use crate::ffi_common::{EZVPN_SECRET_KEY_MALFORMED, EZVPN_SECRET_KEY_MISTYPED};
 use crate::ffi_common::{EventTarget, EzvpnEventCallback, lock_ignoring_poison, write_cstr};
-use crate::transport::endpoint::{PendingCloses, RelayConfig, close_and_finish};
+use crate::transport::endpoint::{PendingCloses, RelayConfig, close_endpoint};
 use crate::transport::paths::connection_snapshot;
 use crate::tunnel::dns_proxy::DnsProxyConfig;
+use crate::tunnel::idle::SuspendHint;
 use crate::tunnel::mobile::{
-    ConnectCancel, MobileConfig, MobileSession, SessionEvent, SessionEvents,
+    ConnectCancel, LiveCell, MobileConfig, MobileSession, SessionEvent, SessionEvents,
 };
 
 /// Callback run on the embedded runtime when the data loop started by
@@ -127,15 +135,16 @@ pub struct EzvpnHandle {
     /// the flag) waits for any in-flight callback before the caller may release
     /// its context. A callback must therefore never call `stop` synchronously.
     stopped: Arc<Mutex<bool>>,
-    /// The live iroh connection (replaced on each reconnect), kept so [`ezvpn_conn_path`] can
-    /// snapshot its paths on demand after `ezvpn_run` consumed the session.
-    connection: Arc<Mutex<iroh::endpoint::Connection>>,
-    /// Clone of the session's iroh endpoint, kept so [`EzvpnHandle::stop`] can
-    /// close it gracefully after `ezvpn_run` consumed the session.
-    endpoint: iroh::Endpoint,
-    /// What the endpoint's creation left running (its startup relay probe),
-    /// waited for after the endpoint's close in [`EzvpnHandle::stop`].
+    /// The session's endpoint and connection as they are now (replaced on a
+    /// reconnect, none while suspended), kept so [`ezvpn_conn_path`] can
+    /// snapshot the paths, and [`EzvpnHandle::stop`] close the endpoint
+    /// gracefully, after `ezvpn_run` consumed the session.
+    live: LiveCell,
+    /// What the endpoints' creation and closes left running (a startup relay
+    /// probe, a slow close), waited for in [`EzvpnHandle::stop`].
     closes: PendingCloses,
+    /// Takes [`ezvpn_suspend`]'s hints, with `suspend_when_idle`.
+    suspend: Option<SuspendHint>,
     /// Configured custom relays, retained so [`ezvpn_conn_path`] can probe their
     /// `/healthz` on demand.
     relay_config: RelayConfig,
@@ -179,6 +188,10 @@ struct FfiConfig {
     /// every other platform, which get conditional forwarding from the OS.
     #[serde(default)]
     dns_proxy: Option<FfiDnsProxy>,
+    /// Close the session while nothing uses the tunnel, and open it again on
+    /// the next packet. Off unless asked for; rejected with `dns_proxy`.
+    #[serde(default)]
+    suspend_when_idle: bool,
 }
 
 /// The `dns_proxy` object of the config JSON (see [`crate::tunnel::dns_proxy`]).
@@ -545,6 +558,7 @@ pub(crate) fn connect_inner(
             "excluded direct-path network",
         )?,
         dns_proxy: cfg.dns_proxy.map(parse_dns_proxy).transpose()?,
+        suspend_when_idle: cfg.suspend_when_idle,
     };
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -575,18 +589,18 @@ pub(crate) fn connect_inner(
     })
     .to_string();
 
-    let connection = session.connection_cell();
-    let endpoint = session.endpoint();
+    let live = session.live();
     let closes = session.closes();
+    let suspend = session.suspend_hint();
     Ok((
         EzvpnHandle {
             runtime,
             session: Some(session),
             task: None,
             stopped: Arc::new(Mutex::new(false)),
-            connection,
-            endpoint,
+            live,
             closes,
+            suspend,
             relay_config,
             #[cfg(target_os = "android")]
             tun_fds: None,
@@ -604,14 +618,16 @@ pub(crate) fn connect_inner(
 ///     {"kind":"relay","display":"Relay https://relay.example/ (rtt 42ms)","selected":false}
 /// ], "custom_relays": [
 ///     {"url":"https://relay.example/","working":true,"error":null}
-/// ] }
+/// ], "suspended": false }
 /// ```
 ///
 /// A **point-in-time** snapshot of how the client currently reaches the server,
 /// showing *all* discovered paths (not just the selected one); `kind` is
 /// `"direct"`, `"relay"`, or `"other"` (a forward-compatible catch-all) and
 /// `selected` marks the path iroh routes over right now. The array is **empty**
-/// while the connection is down.
+/// while the connection is down. `suspended` says that there is none because
+/// nothing uses the tunnel (`suspend_when_idle`); the relays are then not
+/// probed.
 ///
 /// Returns `1` on success (full JSON written), `0` if `out_buf` was too small
 /// (the JSON is truncated; retry with a larger buffer), and `-1` for a null
@@ -648,14 +664,24 @@ impl EzvpnHandle {
         // snapshot on the embedded runtime. Called from the app's own thread
         // (never a runtime worker), so `block_on` is safe and does not stall
         // the running tunnel task.
-        let connection = match self.connection.lock() {
-            Ok(current) => current.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
+        let (connection, suspended) = {
+            let live = lock_ignoring_poison(&self.live);
+            (live.connection.clone(), live.suspended)
         };
-        let snapshot = self
-            .runtime
-            .block_on(connection_snapshot(&connection, &self.relay_config));
-        crate::ffi_common::conn_path_json(Some(snapshot))
+        let snapshot = connection.map(|connection| {
+            self.runtime
+                .block_on(connection_snapshot(&connection, &self.relay_config))
+        });
+        let mut document = crate::ffi_common::conn_path_document(snapshot);
+        document["suspended"] = suspended.into();
+        document.to_string()
+    }
+
+    /// The shared body of [`ezvpn_suspend`].
+    pub(crate) fn suspend(&self) {
+        if let Some(suspend) = &self.suspend {
+            suspend.hint();
+        }
     }
 
     /// The shared body of [`ezvpn_run`]: `dup` the tun fd synchronously, then
@@ -751,9 +777,11 @@ impl EzvpnHandle {
     /// the networks itself on Apple platforms.
     #[cfg(target_os = "android")]
     pub(crate) fn network_change(&self) {
-        let endpoint = self.endpoint.clone();
-        self.runtime
-            .spawn(async move { endpoint.network_change().await });
+        let endpoint = lock_ignoring_poison(&self.live).endpoint.clone();
+        if let Some(endpoint) = endpoint {
+            self.runtime
+                .spawn(async move { endpoint.network_change().await });
+        }
     }
 
     /// The shared body of [`ezvpn_stop`]: abort the loop (if any), close the
@@ -777,18 +805,13 @@ impl EzvpnHandle {
             runtime,
             session,
             task,
-            endpoint,
+            live,
             closes,
-            connection,
             ..
         } = *self;
         if let Some(task) = &task {
             task.abort();
         }
-        // Release our own references to the connection so the close below
-        // has nothing else keeping it open; the aborted task drops its own
-        // copies at its next await point.
-        drop(connection);
         drop(session);
 
         let teardown = move || {
@@ -801,7 +824,20 @@ impl EzvpnHandle {
             // running, whose probe endpoints then close; both are waited for
             // so that the runtime does not go with them half closed.
             let close = runtime.block_on(async {
-                tokio::time::timeout(STOP_CLOSE_TIMEOUT, close_and_finish(&endpoint, &closes)).await
+                tokio::time::timeout(STOP_CLOSE_TIMEOUT, async {
+                    // First the loop, which may be opening an endpoint or
+                    // closing one: what it leaves is then all there is.
+                    if let Some(task) = task {
+                        let _ = task.await;
+                    }
+                    let live = std::mem::take(&mut *lock_ignoring_poison(&live));
+                    drop(live.connection);
+                    if let Some(endpoint) = live.endpoint {
+                        close_endpoint(endpoint, &closes).await;
+                    }
+                    closes.finished().await;
+                })
+                .await
             });
             match close {
                 Ok(()) => log::info!("ezvpn stop: endpoint closed in {:?}", started.elapsed()),
@@ -809,7 +845,6 @@ impl EzvpnHandle {
                     log::warn!("ezvpn stop: endpoint close timed out after {STOP_CLOSE_TIMEOUT:?}")
                 }
             }
-            drop(task);
             runtime.shutdown_background();
         };
         if let Err(e) = std::thread::Builder::new()
@@ -902,6 +937,25 @@ pub unsafe extern "C" fn ezvpn_run(
     }
 }
 
+/// Say that nobody is waiting for the tunnel: the device is going to sleep, or
+/// no route leads into the tunnel any more. A session configured with
+/// `suspend_when_idle` is then suspended once the tunnel has carried nothing
+/// for 5 s instead of 2 min; the next packet the device sends into the tunnel
+/// opens it again as usual, and ends the effect of this call. Returns at once.
+/// A no-op for a null handle, without `suspend_when_idle`, and before
+/// [`ezvpn_run`] (then heeded once it runs).
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by [`ezvpn_connect`] and
+/// not yet passed to [`ezvpn_stop`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ezvpn_suspend(handle: *const EzvpnHandle) {
+    // SAFETY: the caller guarantees `handle` is null or live.
+    if let Some(handle) = unsafe { handle.as_ref() } {
+        handle.suspend();
+    }
+}
+
 /// Stop the tunnel and free the handle.
 ///
 /// Aborts the running loop (if any) and shuts down the embedded runtime. After
@@ -956,6 +1010,7 @@ mod tests {
             -1
         );
         assert_eq!(cstr(&buf), "");
+        unsafe { ezvpn_suspend(ptr::null()) };
         unsafe { ezvpn_stop(ptr::null_mut()) };
     }
 }

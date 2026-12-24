@@ -39,6 +39,7 @@ use crate::transport::endpoint::{RelayConfig, connect_with_timeout};
 use crate::transport::paths::watch_connection_paths;
 use crate::transport::{HANDSHAKE_TIMEOUT, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT};
 use crate::tunnel::dns_proxy::{self, DnsProxyConfig};
+use crate::tunnel::idle::{Activity, UseTracking, is_background_noise};
 use crate::tunnel::offload::VirtioNetHdr;
 use crate::tunnel::signaling::{
     AuthInit, CLOSE_SERVER_KEY_NOT_PROVEN, ClientAuthPayload, DataMessageType, MAX_HANDSHAKE_SIZE,
@@ -578,6 +579,7 @@ impl VpnClient {
             local_iroh_udp_ports,
             None,
             None,
+            None,
         );
         tokio::pin!(tunnel);
         let result = loop {
@@ -1057,6 +1059,9 @@ impl TunSwapSender {
 /// `tun_swaps` lets the caller move the tunnel onto another TUN device while
 /// the connection and its streams carry on (see [`TunSwaps`]); only the
 /// mobile session passes it.
+///
+/// `use_tracking` records when the tunnel was last used, for a session that is
+/// suspended while it is not; only the mobile session passes it.
 #[allow(clippy::too_many_arguments)] // one optional hook per platform concern; a struct would only rename them
 pub(crate) async fn run_tunnel(
     tun_device: TunDevice,
@@ -1068,6 +1073,7 @@ pub(crate) async fn run_tunnel(
     local_iroh_udp_ports: Arc<HashSet<u16>>,
     dns_proxy: Option<DnsProxyConfig>,
     tun_swaps: Option<TunSwaps>,
+    use_tracking: Option<UseTracking>,
 ) -> VpnResult<()> {
     // Split TUN device. This is the last point setup can return early, so the
     // bypass guard stays armed across it; once the split succeeds we disarm it
@@ -1079,6 +1085,10 @@ pub(crate) async fn run_tunnel(
     debug_assert_eq!(local_gso_enabled, tun_writer.offload_status().enabled);
     let (reader_swaps, writer_swaps) = match tun_swaps {
         Some(TunSwaps { readers, writers }) => (Some(readers), Some(writers)),
+        None => (None, None),
+    };
+    let (activity, first_packet) = match use_tracking {
+        Some(UseTracking { activity, first }) => (Some(activity), first),
         None => (None, None),
     };
 
@@ -1109,7 +1119,14 @@ pub(crate) async fn run_tunnel(
     // loss is caught by the liveness task).
     let conn_out = connection.clone();
     let local_iroh_udp_ports_out = local_iroh_udp_ports.clone();
+    let activity_out = activity.clone();
     let mut outbound_handle: tokio::task::JoinHandle<Option<String>> = tokio::spawn(async move {
+        if let Some(packet) = first_packet
+            && let Err(e) = conn_out.send_datagram_wait(packet).await
+        {
+            // Dropped like any other packet that cannot be sent.
+            log::debug!("Could not send the packet that resumed the session: {e}");
+        }
         let mut tun_reader = tun_reader;
         let mut swaps = reader_swaps;
         loop {
@@ -1118,6 +1135,7 @@ pub(crate) async fn run_tunnel(
                 &conn_out,
                 &local_iroh_udp_ports_out,
                 dns_intercept.as_ref(),
+                activity_out.as_deref(),
             );
             let Some(rx) = swaps.as_mut() else {
                 return pump.await;
@@ -1174,6 +1192,9 @@ pub(crate) async fn run_tunnel(
         loop {
             match conn_in.read_many_datagrams(&mut datagrams).await {
                 Ok(count) => {
+                    if let Some(activity) = &activity {
+                        activity.touch();
+                    }
                     for packet in datagrams[..count].iter_mut().map(std::mem::take) {
                         let req = InboundTunWrite {
                             packet,
@@ -1353,6 +1374,7 @@ async fn pump_tun_outbound(
     conn: &Connection,
     local_iroh_udp_ports: &HashSet<u16>,
     dns_intercept: Option<&dns_proxy::DnsIntercept>,
+    activity: Option<&Activity>,
 ) -> Option<String> {
     let mut read_storage = uninitialized_vec(tun_reader.buffer_size());
     // Arena that per-datagram `Bytes` are split off, amortizing allocations
@@ -1388,6 +1410,8 @@ async fn pump_tun_outbound(
         // open for 64 budgets: TUN_DRAIN_BATCH_MAX caps the batch's age.
         let batch_start = std::time::Instant::now();
         let mut reads = 0usize;
+        // Whether this batch still has to show that the tunnel is in use.
+        let mut unused = activity;
         loop {
             reads += 1;
             window_bytes += packet_buf.filled().len() as u64;
@@ -1403,6 +1427,12 @@ async fn pump_tun_outbound(
                     {
                         intercept.capture(packet);
                     } else {
+                        if let Some(activity) = unused
+                            && !is_background_noise(packet)
+                        {
+                            activity.touch();
+                            unused = None;
+                        }
                         prepare_ip_datagrams(
                             max_size,
                             &mut arena,

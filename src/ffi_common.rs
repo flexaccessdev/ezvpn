@@ -225,6 +225,11 @@ pub fn client_public_key_id_json(secret: &str) -> Result<String, String> {
 /// `"other"`), display line and whether iroh routes over it right now, plus
 /// the custom-relay health. `None` (disconnected) renders empty arrays.
 pub fn conn_path_json(snapshot: Option<ConnectionSnapshot>) -> String {
+    conn_path_document(snapshot).to_string()
+}
+
+/// [`conn_path_json`]'s document, for an interface that adds to it.
+pub fn conn_path_document(snapshot: Option<ConnectionSnapshot>) -> serde_json::Value {
     let (paths, custom_relays) = match snapshot {
         Some(s) => (s.paths, s.custom_relays),
         None => (Vec::new(), Vec::new()),
@@ -240,7 +245,7 @@ pub fn conn_path_json(snapshot: Option<ConnectionSnapshot>) -> String {
             serde_json::json!({ "kind": kind, "display": p.display, "selected": p.selected })
         })
         .collect();
-    serde_json::json!({ "paths": paths, "custom_relays": custom_relays }).to_string()
+    serde_json::json!({ "paths": paths, "custom_relays": custom_relays })
 }
 
 /// Test helpers for the FFI surfaces, written from the C caller's side.

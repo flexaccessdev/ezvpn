@@ -15,7 +15,8 @@
  *        Pass the utun file descriptor obtained after the settings apply.
  *        A lost session is reconnected in place; onEvent reports progress
  *        (reasserting) and the final end or a needed reconfigure.
- *   3. ezvpn_stop(handle)                   (in stopTunnel / on teardown)
+ *   3. ezvpn_suspend(handle)                (optional: device going to sleep)
+ *   4. ezvpn_stop(handle)                   (in stopTunnel / on teardown)
  *
  * All functions are NULL-safe and never unwind into Swift.
  */
@@ -144,7 +145,7 @@ void ezvpn_connect_cancel_free(EzvpnConnectCancel *cancel);
  *   client sends it anything, its own key included. Both and server_node_id
  *   are required;
  *   relay_urls, relay_auth_token, relay_quic_addr_discovery, routes, routes6,
- *   and exclude_direct_paths are optional.
+ *   exclude_direct_paths, and suspend_when_idle are optional.
  *   An optional "dns_proxy" object is accepted only by the Android build (the
  *   in-tunnel split-DNS forwarder, see docs/Android-App.md); Apple callers
  *   must not send it.
@@ -168,6 +169,14 @@ void ezvpn_connect_cancel_free(EzvpnConnectCancel *cancel);
  *   the tunnel off another VPN; it moves to another direct path or the relay.
  *   A preference, not a block: with no allowed path at all, the current one
  *   is kept.
+ *   suspend_when_idle (absent: false) suspends the session while nothing uses
+ *   the tunnel: after 2 min without traffic, or 5 s once ezvpn_suspend has been
+ *   called, the connection and its sockets are closed and nothing runs any
+ *   more. The next packet the device sends into the tunnel opens a new
+ *   connection, which costs it a second or two, and the interface settings
+ *   stay as they are. No event reports either; one follows only if the server
+ *   cannot be reached then. Multicast, broadcast and link-local packets do not
+ *   count as use. A suspended device cannot be reached from the server's side.
  * out_buf/out_len : caller buffer. On success receives the network-config JSON
  *   (per-family fields are null when that family was not assigned):
  *   {"assigned_ip":"10.0.0.2","netmask":"255.255.255.255","gateway":"10.0.0.1",
@@ -235,12 +244,15 @@ int ezvpn_run(EzvpnHandle *handle, int tun_fd, ezvpn_event_cb on_event, void *ct
  *   {"paths":[
  *     {"kind":"direct","display":"Direct 1.2.3.4:52186 (rtt 1ms)","selected":true},
  *     {"kind":"relay","display":"Relay https://relay.example/ (rtt 42ms)","selected":false}],
- *   "custom_relays":[{"url":"https://relay.example/","working":true,"error":null}]}
+ *   "custom_relays":[{"url":"https://relay.example/","working":true,"error":null}],
+ *   "suspended":false}
  * A point-in-time snapshot of how the client currently reaches the server,
  * showing ALL discovered paths (not just the selected one). kind is "direct",
  * "relay", or "other" (forward-compatible catch-all); selected marks the path
  * iroh routes over right now. The paths array is EMPTY while the connection is
- * down, so only offer this while the tunnel is up.
+ * down, so only offer this while the tunnel is up. suspended is true when that
+ * is because nothing uses the tunnel (suspend_when_idle); the relays are then
+ * not checked.
  *
  * custom_relays reports each configured custom relay's health from an on-demand
  * GET of its /healthz endpoint (checked in parallel, only when this snapshot is
@@ -255,6 +267,15 @@ int ezvpn_run(EzvpnHandle *handle, int tun_fd, ezvpn_event_cb on_event, void *ct
  * writes an empty string.
  */
 int ezvpn_conn_path(const EzvpnHandle *handle, char *out_buf, size_t out_len);
+
+/*
+ * Say that nobody is waiting for the tunnel: the device is going to sleep, or
+ * no route leads into the tunnel any more. With suspend_when_idle the session
+ * is then suspended once the tunnel has carried nothing for 5 s, instead of
+ * 2 min, until it is used again. Returns at once. A no-op without
+ * suspend_when_idle and for a NULL handle.
+ */
+void ezvpn_suspend(const EzvpnHandle *handle);
 
 /*
  * Stop the tunnel and free the handle. After this call the handle is invalid.
