@@ -215,8 +215,8 @@ impl Link {
 pub struct Live {
     pub endpoint: Option<Endpoint>,
     pub connection: Option<Connection>,
-    /// Closed until the next packet. Over once that packet has the session
-    /// opening again, before there is an endpoint or a connection.
+    /// Closed until the next packet: over as soon as that comes, before the
+    /// session has an endpoint or a connection again.
     pub suspended: bool,
 }
 
@@ -251,12 +251,8 @@ impl Dialer {
     /// The session's endpoint, opened if it has none: at once if the server
     /// can be dialed on known paths, and else once it is online.
     async fn endpoint(&self) -> VpnResult<Endpoint> {
-        {
-            let mut live = lock_ignoring_poison(&self.live);
-            live.suspended = false;
-            if let Some(endpoint) = live.endpoint.clone() {
-                return Ok(endpoint);
-            }
+        if let Some(endpoint) = lock_ignoring_poison(&self.live).endpoint.clone() {
+            return Ok(endpoint);
         }
         let known = !lock_ignoring_poison(&self.known_paths).is_empty();
         let endpoint = create_session_endpoint(
@@ -619,6 +615,7 @@ impl MobileSession {
                     log::info!("Tunnel unused; session suspended");
                     let packet = next_packet(&mut tun_fd, tun_fds.as_ref(), Queued::Keep).await?;
                     activity.touch();
+                    lock_ignoring_poison(&dialer.live).suspended = false;
                     log::info!("Tunnel in use again; resuming the session");
                     first = Some(packet);
                 }
@@ -658,6 +655,7 @@ impl MobileSession {
                                 next_packet(&mut tun_fd, tun_fds.as_ref(), Queued::Drop).await?,
                             );
                             activity.touch();
+                            lock_ignoring_poison(&dialer.live).suspended = false;
                         }
                     }
                     Err(e) => return Err(e),
