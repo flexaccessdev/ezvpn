@@ -224,8 +224,10 @@ the OS shows the tunnel as connected.
   settings still hold. If it cannot, the resume ends in the usual
   `RECONFIGURE`.
 - **Lost sessions**: one lost while unused (the device slept through it) is left
-  suspended. One that cannot be connected again reports `RECONNECTING` as ever,
-  but makes each further attempt only when a packet asks for the tunnel.
+  suspended, and opens again with the next packet. Only packets count as use, so
+  this includes one lost right after a resume that took more than 5 s. One that
+  cannot be connected again reports `RECONNECTING` as ever, but makes each
+  further attempt only when a packet asks for the tunnel.
 - **The cost**: a suspended device cannot be reached from the server's side, as a
   WireGuard peer without a persistent keepalive cannot.
 
