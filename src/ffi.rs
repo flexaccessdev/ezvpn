@@ -664,8 +664,10 @@ impl EzvpnHandle {
         // snapshot on the embedded runtime. Called from the app's own thread
         // (never a runtime worker), so `block_on` is safe and does not stall
         // the running tunnel task.
-        let connection = lock_ignoring_poison(&self.live).connection.clone();
-        let suspended = connection.is_none();
+        let (connection, suspended) = {
+            let live = lock_ignoring_poison(&self.live);
+            (live.connection.clone(), live.suspended)
+        };
         let snapshot = connection.map(|connection| {
             self.runtime
                 .block_on(connection_snapshot(&connection, &self.relay_config))

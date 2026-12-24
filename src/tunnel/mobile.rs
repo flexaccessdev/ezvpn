@@ -215,6 +215,9 @@ impl Link {
 pub struct Live {
     pub endpoint: Option<Endpoint>,
     pub connection: Option<Connection>,
+    /// Closed until the next packet. Over once that packet has the session
+    /// opening again, before there is an endpoint or a connection.
+    pub suspended: bool,
 }
 
 /// A session's [`Live`] state, shared with the handle that owns the session.
@@ -248,8 +251,12 @@ impl Dialer {
     /// The session's endpoint, opened if it has none: at once if the server
     /// can be dialed on known paths, and else once it is online.
     async fn endpoint(&self) -> VpnResult<Endpoint> {
-        if let Some(endpoint) = lock_ignoring_poison(&self.live).endpoint.clone() {
-            return Ok(endpoint);
+        {
+            let mut live = lock_ignoring_poison(&self.live);
+            live.suspended = false;
+            if let Some(endpoint) = live.endpoint.clone() {
+                return Ok(endpoint);
+            }
         }
         let known = !lock_ignoring_poison(&self.known_paths).is_empty();
         let endpoint = create_session_endpoint(
@@ -300,13 +307,18 @@ impl Dialer {
             .collect();
     }
 
-    /// Close the endpoint, if there is one, and what is left of its
+    /// Suspend: close the endpoint, if there is one, and what is left of its
     /// connection. Bounded: a slow close goes on in `closes`.
     async fn close(&self) {
+        let suspended = Live {
+            suspended: true,
+            ..Live::default()
+        };
         let Live {
             endpoint,
             connection,
-        } = std::mem::take(&mut *lock_ignoring_poison(&self.live));
+            ..
+        } = std::mem::replace(&mut *lock_ignoring_poison(&self.live), suspended);
         drop(connection);
         if let Some(endpoint) = endpoint {
             close_endpoint(endpoint, &self.closes).await;
