@@ -13,6 +13,8 @@
 //! protocol: each side picks its own sender-side controller, so nothing has to
 //! match across the tunnel.
 
+#[cfg(any(target_os = "ios", target_os = "macos", target_os = "android", test))]
+pub mod dns;
 pub mod endpoint;
 pub mod path_selector;
 pub mod paths;

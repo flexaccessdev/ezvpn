@@ -17,9 +17,9 @@ use crate::transport::paths::{format_connection_paths, watch_connection_paths};
 use crate::transport::{HANDSHAKE_TIMEOUT, HEARTBEAT_TIMEOUT, SERVER_ADDR_PUBLISH_INTERVAL};
 use crate::tunnel::offload::VirtioNetHdr;
 use crate::tunnel::signaling::{
-    AuthInit, CLOSE_SERVER_KEY_NOT_PROVEN, ClientAuthPayload, DataMessageType, MAX_AUTH_INIT_SIZE,
-    MAX_HANDSHAKE_SIZE, ServerAddrsMsg, ServerProof, VpnHandshake, VpnHandshakeResponse,
-    read_message, write_message,
+    AuthInit, CLOSE_CLIENT_SUSPENDED, CLOSE_SERVER_KEY_NOT_PROVEN, ClientAuthPayload,
+    DataMessageType, MAX_AUTH_INIT_SIZE, MAX_HANDSHAKE_SIZE, ServerAddrsMsg, ServerProof,
+    VpnHandshake, VpnHandshakeResponse, read_message, write_message,
 };
 use crate::tunnel::stream::{
     DATAGRAM_READ_BATCH, DatagramSendOutcome, FRAME_ARENA_CHUNK, Frame, MAX_FRAME_BODY, classify,
@@ -37,7 +37,7 @@ use iroh::endpoint::{
 };
 use iroh::{Endpoint, EndpointId, Watcher};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -314,6 +314,79 @@ impl<A: Copy> Lease<A> {
     }
 }
 
+/// How long the address of a client that is away is kept for it.
+///
+/// A mobile client closes its connection while nothing uses the tunnel and
+/// opens it again on the next packet (see [`CLOSE_CLIENT_SUSPENDED`]); one
+/// whose device falls asleep first is only lost. Either way its interface, and
+/// the connections of the apps on it, still carry the address meanwhile. A day
+/// covers a phone left alone overnight; a client that never comes back gives
+/// the address up then, or sooner if the pool runs out.
+const KEPT_ADDRESS_HOLD: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Addresses kept for clients that are away, oldest first.
+#[derive(Debug)]
+struct KeptAddresses<A>(VecDeque<((EndpointId, u64), A, Instant)>);
+
+impl<A: Copy> KeptAddresses<A> {
+    fn new() -> Self {
+        Self(VecDeque::new())
+    }
+
+    fn keep(&mut self, key: (EndpointId, u64), ip: A, now: Instant) {
+        self.0.push_back((key, ip, now));
+    }
+
+    /// The address kept for `key`, which has come back for it.
+    fn take(&mut self, key: &(EndpointId, u64)) -> Option<A> {
+        let index = self.0.iter().position(|(owner, ..)| owner == key)?;
+        self.0.remove(index).map(|(_, ip, _)| ip)
+    }
+
+    /// The oldest address, kept past [`KEPT_ADDRESS_HOLD`] at `now`.
+    fn take_expired(&mut self, now: Instant) -> Option<A> {
+        let (.., since) = self.0.front()?;
+        if now.duration_since(*since) < KEPT_ADDRESS_HOLD {
+            return None;
+        }
+        self.take_oldest()
+    }
+
+    /// The address kept longest, for a pool with no other left.
+    fn take_oldest(&mut self) -> Option<A> {
+        self.0.pop_front().map(|(_, ip, _)| ip)
+    }
+}
+
+/// What becomes of a client's address when its last connection ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Release {
+    /// Free for the next client.
+    Free,
+    /// Kept for this client ([`KeptAddresses`]).
+    Kept,
+}
+
+impl Release {
+    /// By how the client ended `connection`: one that disconnected is done
+    /// with its address, one that is suspended or was lost may be back.
+    fn of(connection: &Connection) -> Self {
+        match connection.close_reason() {
+            Some(ConnectionError::ApplicationClosed(_)) if !suspended(connection) => Self::Free,
+            _ => Self::Kept,
+        }
+    }
+}
+
+/// Whether the client ended `connection` to suspend its session.
+fn suspended(connection: &Connection) -> bool {
+    matches!(
+        connection.close_reason(),
+        Some(ConnectionError::ApplicationClosed(close))
+            if close.error_code == VarInt::from_u32(CLOSE_CLIENT_SUSPENDED)
+    )
+}
+
 /// A reverse-map entry: the client an assigned address belongs to, and the
 /// session that put the entry there. A session's cleanup removes only its own
 /// entries: a reconnect of the client is given the same address and may have
@@ -375,6 +448,8 @@ struct IpPool {
     in_use: HashMap<(EndpointId, u64), Lease<Ipv4Addr>>,
     /// Released IPs available for reuse.
     released: Vec<Ipv4Addr>,
+    /// Addresses kept for clients that are away.
+    kept: KeptAddresses<Ipv4Addr>,
     /// Reserved IPs that should never be assigned to clients.
     reserved: HashSet<Ipv4Addr>,
 }
@@ -403,6 +478,7 @@ impl IpPool {
             max_ip,
             in_use: HashMap::new(),
             released: Vec::new(),
+            kept: KeptAddresses::new(),
             reserved: HashSet::new(),
         }
     }
@@ -512,28 +588,41 @@ impl IpPool {
             return Some(lease.ip);
         }
 
-        // Try to reuse a released IP first
-        while let Some(ip) = self.released.pop() {
-            if self.reserved.contains(&ip) {
-                continue;
-            }
-            self.in_use.insert(key, Lease::new(ip));
-            return Some(ip);
+        let now = Instant::now();
+        while let Some(ip) = self.kept.take_expired(now) {
+            self.released.push(ip);
         }
-
-        // Allocate new IP if available
-        if let Some(ip) = self.next_unreserved_ip() {
-            self.in_use.insert(key, Lease::new(ip));
-            Some(ip)
-        } else {
-            None // Pool exhausted
-        }
+        // A client that comes back gets its own address; any other a
+        // released one if there is one, then a new one, and only then one
+        // kept for a client that is still away.
+        let ip = self
+            .kept
+            .take(&key)
+            .or_else(|| self.next_released_ip())
+            .or_else(|| self.next_unreserved_ip())
+            .or_else(|| self.kept.take_oldest())?;
+        self.in_use.insert(key, Lease::new(ip));
+        Some(ip)
     }
 
-    /// End one hold on a client's IP address; the last one frees the address.
-    fn release(&mut self, endpoint_id: &EndpointId, device_id: u64) {
-        if let Some(ip) = Lease::release(&mut self.in_use, &(*endpoint_id, device_id)) {
-            self.released.push(ip);
+    fn next_released_ip(&mut self) -> Option<Ipv4Addr> {
+        while let Some(ip) = self.released.pop() {
+            if !self.reserved.contains(&ip) {
+                return Some(ip);
+            }
+        }
+        None
+    }
+
+    /// End one hold on a client's IP address; the last one frees the address,
+    /// or keeps it for the client if that connection `release`d it so.
+    fn release(&mut self, endpoint_id: &EndpointId, device_id: u64, release: Release) {
+        let key = (*endpoint_id, device_id);
+        if let Some(ip) = Lease::release(&mut self.in_use, &key) {
+            match release {
+                Release::Free => self.released.push(ip),
+                Release::Kept => self.kept.keep(key, ip, Instant::now()),
+            }
         }
     }
 }
@@ -586,6 +675,8 @@ enum Ip6Alloc {
         max_ip: u128,
         /// Released IPs available for reuse.
         released: Vec<Ipv6Addr>,
+        /// Addresses kept for clients that are away.
+        kept: KeptAddresses<Ipv6Addr>,
     },
     /// Stateless: addresses are derived on demand from the client node id.
     NodeId,
@@ -662,6 +753,7 @@ impl Ip6Pool {
                         next_ip,
                         max_ip,
                         released: Vec::new(),
+                        kept: KeptAddresses::new(),
                     },
                     in_use: HashMap::new(),
                 })
@@ -710,22 +802,26 @@ impl Ip6Pool {
                 ref mut next_ip,
                 max_ip,
                 ref mut released,
+                ref mut kept,
             } => {
-                // Try to reuse a released IP first
-                if let Some(ip) = released.pop() {
-                    self.in_use.insert(key, Lease::new(ip));
-                    return Some(ip);
+                let now = Instant::now();
+                while let Some(ip) = kept.take_expired(now) {
+                    released.push(ip);
                 }
-
-                // Allocate new IP if available
-                if *next_ip <= max_ip {
-                    let ip = Ipv6Addr::from(*next_ip);
-                    *next_ip += 1;
-                    self.in_use.insert(key, Lease::new(ip));
-                    Some(ip)
-                } else {
-                    None // Pool exhausted
-                }
+                // In the IPv4 pool's order (see `IpPool::allocate`).
+                let ip = kept
+                    .take(&key)
+                    .or_else(|| released.pop())
+                    .or_else(|| {
+                        (*next_ip <= max_ip).then(|| {
+                            let ip = Ipv6Addr::from(*next_ip);
+                            *next_ip += 1;
+                            ip
+                        })
+                    })
+                    .or_else(|| kept.take_oldest())?;
+                self.in_use.insert(key, Lease::new(ip));
+                Some(ip)
             }
             Ip6Alloc::NodeId => {
                 let ip = derived_ip6(self.network, &endpoint_id);
@@ -745,16 +841,23 @@ impl Ip6Pool {
         }
     }
 
-    /// End one hold on a client's IPv6 address; the last one frees the address.
-    fn release(&mut self, endpoint_id: &EndpointId, device_id: u64) {
-        if let Some(ip) = Lease::release(&mut self.in_use, &(*endpoint_id, device_id)) {
+    /// End one hold on a client's IPv6 address; the last one frees the
+    /// address, or keeps it for the client (see [`IpPool::release`]).
+    fn release(&mut self, endpoint_id: &EndpointId, device_id: u64, release: Release) {
+        let key = (*endpoint_id, device_id);
+        if let Some(ip) = Lease::release(&mut self.in_use, &key) {
             // Only sequential mode tracks released IPs for reuse; node-id mode
             // re-derives the same address on reconnect.
             if let Ip6Alloc::Sequential {
-                ref mut released, ..
+                ref mut released,
+                ref mut kept,
+                ..
             } = self.alloc
             {
-                released.push(ip);
+                match release {
+                    Release::Free => released.push(ip),
+                    Release::Kept => kept.keep(key, ip, Instant::now()),
+                }
             }
         }
     }
@@ -1456,6 +1559,7 @@ impl VpnServer {
                 device_id,
                 assigned_ip.is_some(),
                 assigned_ip6.is_some(),
+                Release::Free,
             )
             .await;
             return Err(e);
@@ -1668,11 +1772,16 @@ impl VpnServer {
         datagram_writer_handle.abort();
         heartbeat_handle.abort();
 
-        if let Err(ref e) = result {
-            log::error!("Client {} data error: {}", remote_id, e);
+        let release = Release::of(&connection);
+        let suspended = suspended(&connection);
+        if suspended {
+            log::info!("Client {remote_id} suspended (unused); keeping its address");
+        } else {
+            if let Err(ref e) = result {
+                log::error!("Client {} data error: {}", remote_id, e);
+            }
+            log::info!("Client {} disconnected", remote_id);
         }
-
-        log::info!("Client {} disconnected", remote_id);
 
         // Cleanup - use session_id to detect stale cleanup from rapid reconnection:
         // each removal below takes an entry only if this session put it there.
@@ -1696,20 +1805,35 @@ impl VpnServer {
             device_id,
             assigned_ip.is_some(),
             assigned_ip6.is_some(),
+            release,
         )
         .await;
 
-        result
+        // A client that suspended ended its session in good order.
+        if suspended { Ok(()) } else { result }
     }
 
     /// End one connection's hold on the addresses its handshake was assigned
     /// (`v4`, `v6`: which families it was assigned one in).
-    async fn release_addresses(&self, endpoint_id: EndpointId, device_id: u64, v4: bool, v6: bool) {
+    async fn release_addresses(
+        &self,
+        endpoint_id: EndpointId,
+        device_id: u64,
+        v4: bool,
+        v6: bool,
+        release: Release,
+    ) {
         if v4 && let Some(ref ip_pool) = self.ip_pool {
-            ip_pool.write().await.release(&endpoint_id, device_id);
+            ip_pool
+                .write()
+                .await
+                .release(&endpoint_id, device_id, release);
         }
         if v6 && let Some(ref ip6_pool) = self.ip6_pool {
-            ip6_pool.write().await.release(&endpoint_id, device_id);
+            ip6_pool
+                .write()
+                .await
+                .release(&endpoint_id, device_id, release);
         }
     }
 
@@ -2454,6 +2578,14 @@ async fn receive_handshake(
     })?
 }
 
+/// Close `connection` unless it is closed already: closing it again would
+/// replace the close reason, by which [`Release::of`] tells how it ended.
+fn close_if_open(connection: &Connection, reason: &[u8]) {
+    if connection.close_reason().is_none() {
+        connection.close(0u32.into(), reason);
+    }
+}
+
 /// Read the client's control stream: echo each heartbeat `Ping` as a `Pong`
 /// (queued on the control writer), and close the connection once no `Ping` has
 /// arrived for [`HEARTBEAT_TIMEOUT`] — other frames do not extend the deadline.
@@ -2476,14 +2608,14 @@ async fn run_heartbeat_responder(
                     log::debug!(
                         "Client {label} finished its control stream; closing its connection"
                     );
-                    connection.close(0u32.into(), b"control stream finished");
+                    close_if_open(&connection, b"control stream finished");
                     return;
                 }
                 Ok(Err(e)) => {
                     log::debug!(
                         "Client {label} control stream read ended: {e}; closing its connection"
                     );
-                    connection.close(0u32.into(), b"control stream error");
+                    close_if_open(&connection, b"control stream error");
                     return;
                 }
                 Err(_) => {
@@ -2646,20 +2778,75 @@ mod tests {
         assert_eq!(ip1, ip1_again);
 
         // One of the two holds released: the address is still the client's
-        pool.release(&id1, 1);
+        pool.release(&id1, 1, Release::Free);
         let id3 = random_endpoint_id();
         let ip3 = pool.allocate(id3, 1).unwrap();
         assert_ne!(ip3, ip1);
 
         // The last hold released: the address goes to the next client
-        pool.release(&id1, 1);
+        pool.release(&id1, 1, Release::Free);
         let id4 = random_endpoint_id();
         let ip4 = pool.allocate(id4, 1).unwrap();
         assert_eq!(ip4, ip1); // Should reuse released IP
 
         // Releasing with no hold left changes nothing
-        pool.release(&id1, 1);
+        pool.release(&id1, 1, Release::Free);
         assert_eq!(pool.allocate(id4, 1).unwrap(), ip1);
+    }
+
+    #[test]
+    fn ip_pool_keeps_the_address_of_a_client_that_is_away() {
+        // Three client addresses: .2, .3 and .4 are taken in turn, .5 and .6
+        // are left.
+        let network: Ipv4Net = "10.0.0.0/29".parse().unwrap();
+        let mut pool = IpPool::new(network, None);
+        let [away, other, third] = std::array::from_fn(|_| random_endpoint_id());
+
+        let ip = pool.allocate(away, 1).unwrap();
+        pool.release(&away, 1, Release::Kept);
+
+        // Nobody else is given it, nor another device id of the client.
+        assert_ne!(pool.allocate(other, 1).unwrap(), ip);
+        assert_ne!(pool.allocate(away, 2).unwrap(), ip);
+        // The client itself is, and holds it like any other from then on.
+        assert_eq!(pool.allocate(away, 1), Some(ip));
+        pool.release(&away, 1, Release::Free);
+        assert_eq!(pool.allocate(third, 1), Some(ip));
+    }
+
+    #[test]
+    fn exhausted_ip_pool_gives_away_the_address_kept_longest() {
+        let network: Ipv4Net = "10.0.0.0/29".parse().unwrap();
+        let mut pool = IpPool::new(network, None);
+        let mut clients = Vec::new();
+        loop {
+            let id = random_endpoint_id();
+            let Some(ip) = pool.allocate(id, 1) else {
+                break;
+            };
+            clients.push((id, ip));
+        }
+        for (id, _) in &clients[1..3] {
+            pool.release(id, 1, Release::Kept);
+        }
+
+        assert_eq!(pool.allocate(random_endpoint_id(), 1), Some(clients[1].1));
+        assert_eq!(pool.allocate(clients[2].0, 1), Some(clients[2].1));
+        assert_eq!(pool.allocate(clients[1].0, 1), None);
+    }
+
+    #[test]
+    fn kept_addresses_expire() {
+        let mut kept = KeptAddresses::new();
+        let start = Instant::now();
+        let key = (random_endpoint_id(), 1);
+        kept.keep(key, 1u8, start);
+        kept.keep((random_endpoint_id(), 1), 2, start + Duration::from_secs(1));
+
+        assert_eq!(kept.take_expired(start), None);
+        assert_eq!(kept.take_expired(start + KEPT_ADDRESS_HOLD), Some(1));
+        assert_eq!(kept.take_expired(start + KEPT_ADDRESS_HOLD), None);
+        assert_eq!(kept.take(&key), None);
     }
 
     #[test]
@@ -2903,20 +3090,38 @@ mod tests {
         assert_eq!(ip1, ip1_again);
 
         // One of the two holds released: the address is still the client's
-        pool.release(&id1, 1);
+        pool.release(&id1, 1, Release::Free);
         let id3 = random_endpoint_id();
         let ip3 = pool.allocate(id3, 1).unwrap();
         assert_ne!(ip3, ip1);
 
         // The last hold released: the address goes to the next client
-        pool.release(&id1, 1);
+        pool.release(&id1, 1, Release::Free);
         let id4 = random_endpoint_id();
         let ip4 = pool.allocate(id4, 1).unwrap();
         assert_eq!(ip4, ip1); // Should reuse released IP
 
         // Releasing with no hold left changes nothing
-        pool.release(&id1, 1);
+        pool.release(&id1, 1, Release::Free);
         assert_eq!(pool.allocate(id4, 1).unwrap(), ip1);
+    }
+
+    #[test]
+    fn ip6_pool_keeps_the_address_of_a_client_that_is_away() {
+        let network: Ipv6Net = "fd00::/125".parse().unwrap();
+        let mut pool =
+            Ip6Pool::new(network, None, Ip6Strategy::Sequential, fixed_endpoint_id(1)).unwrap();
+        let away = random_endpoint_id();
+
+        let ip = pool.allocate(away, 1).unwrap();
+        pool.release(&away, 1, Release::Kept);
+        assert_ne!(pool.allocate(random_endpoint_id(), 1).unwrap(), ip);
+        assert_eq!(pool.allocate(away, 1), Some(ip));
+
+        // Kept again, it goes to another client once no other is left.
+        pool.release(&away, 1, Release::Kept);
+        let rest: Vec<_> = std::iter::from_fn(|| pool.allocate(random_endpoint_id(), 1)).collect();
+        assert_eq!(rest.last(), Some(&ip));
     }
 
     #[test]
@@ -3087,7 +3292,7 @@ mod tests {
             Ip6Pool::new(network, None, Ip6Strategy::NodeId, fixed_endpoint_id(1)).unwrap();
 
         let ip = pool.allocate(client_id, 1).unwrap();
-        pool.release(&client_id, 1);
+        pool.release(&client_id, 1, Release::Free);
         assert_eq!(pool.allocate(client_id, 2).unwrap(), ip);
     }
 

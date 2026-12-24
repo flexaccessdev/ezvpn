@@ -458,8 +458,14 @@ pub const MAX_AUTH_INIT_SIZE: usize = 256;
 /// rejected: another key than the one it pins, a signature that does not
 /// verify, or no readable proof. The server tells its operator from the code
 /// alone: the reason text of a close comes from a peer it has not
-/// authenticated, and never reaches its log. Every other close is code 0.
+/// authenticated, and never reaches its log.
 pub const CLOSE_SERVER_KEY_NOT_PROVEN: u32 = 1;
+
+/// Application close code of a mobile client that suspends its session while
+/// nothing uses the tunnel (see [`crate::tunnel::idle`]): it will be back on
+/// the next packet, under the same endpoint and device ids, so the server
+/// keeps its address for it. Every other close is code 0.
+pub const CLOSE_CLIENT_SUSPENDED: u32 = 2;
 
 /// Message types for the reliable control channel (length-prefixed frames on
 /// the handshake stream that stays open — see [`crate::tunnel::stream`]).

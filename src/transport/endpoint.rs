@@ -11,7 +11,7 @@ use crate::tunnel::signaling::VPN_ALPN;
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flexaccess_iroh::endpoint::{
-    CreatedEndpoint, EndpointOptions, close_endpoint, create_endpoint, endpoint_builder,
+    CreatedEndpoint, EndpointOptions, create_endpoint, endpoint_builder,
 };
 use ipnet::IpNet;
 use iroh::{
@@ -22,7 +22,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub use flexaccess_iroh::endpoint::{ENDPOINT_CLOSE_TIMEOUT, PendingCloses};
+pub use flexaccess_iroh::endpoint::{ENDPOINT_CLOSE_TIMEOUT, PendingCloses, close_endpoint};
 pub use flexaccess_iroh::relay::{RelayConfig, RelayProbes};
 
 /// Deadline for establishing the QUIC connection to the VPN server.
@@ -148,14 +148,68 @@ pub async fn create_client_endpoint(
     exclude_direct_paths: &[IpNet],
     closes: &PendingCloses,
 ) -> Result<Endpoint> {
+    let builder = client_builder(relay_config, exclude_direct_paths)?;
+    let CreatedEndpoint { endpoint, .. } = create_endpoint(relay_config, builder, closes).await?;
+    Ok(endpoint)
+}
+
+/// What the endpoints of one mobile session have in common: a session that is
+/// suspended closes its endpoint and opens another when it resumes. The key is
+/// as ephemeral as any client's, made for the session; the server knows the
+/// client that comes back, and the address it had, by it.
+#[cfg(any(target_os = "ios", target_os = "macos", target_os = "android"))]
+pub struct SessionIdentity {
+    secret: SecretKey,
+    dns: iroh::dns::DnsResolver,
+}
+
+#[cfg(any(target_os = "ios", target_os = "macos", target_os = "android"))]
+impl SessionIdentity {
+    pub fn generate() -> Self {
+        Self {
+            secret: SecretKey::generate(),
+            dns: crate::transport::dns::remembering_resolver(),
+        }
+    }
+}
+
+/// [`create_client_endpoint`] for a mobile session, under its `identity`.
+///
+/// `closes` is for the wait until the endpoint is online. Without it the
+/// endpoint is returned as soon as it is bound, for a session that resumes and
+/// knows how to reach the server: it dials at once, and the relays and this
+/// device's own addresses are looked into meanwhile.
+#[cfg(any(target_os = "ios", target_os = "macos", target_os = "android"))]
+pub async fn create_session_endpoint(
+    relay_config: &RelayConfig,
+    exclude_direct_paths: &[IpNet],
+    identity: &SessionIdentity,
+    closes: Option<&PendingCloses>,
+) -> Result<Endpoint> {
+    let builder = client_builder(relay_config, exclude_direct_paths)?
+        .secret_key(identity.secret.clone())
+        .dns_resolver(identity.dns.clone());
+    let Some(closes) = closes else {
+        return builder
+            .bind()
+            .await
+            .context("Failed to bind the iroh endpoint");
+    };
+    let CreatedEndpoint { endpoint, .. } = create_endpoint(relay_config, builder, closes).await?;
+    Ok(endpoint)
+}
+
+fn client_builder(
+    relay_config: &RelayConfig,
+    exclude_direct_paths: &[IpNet],
+) -> Result<EndpointBuilder> {
     let mut builder = base_builder(relay_config, Side::Client)?;
     if !exclude_direct_paths.is_empty() {
         builder = builder.path_selector(Arc::new(ExcludingPathSelector::new(
             exclude_direct_paths.to_vec(),
         )));
     }
-    let CreatedEndpoint { endpoint, .. } = create_endpoint(relay_config, builder, closes).await?;
-    Ok(endpoint)
+    Ok(builder)
 }
 
 /// Close `endpoint` gracefully, then wait for what its creation left running

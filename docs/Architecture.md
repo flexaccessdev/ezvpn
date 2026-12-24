@@ -773,6 +773,18 @@ it already has, so its older connection and a newer handshake can hold one
 address at once, and it is free for another client only when the last of them
 has let go.
 
+Whether it is free at once depends on how the client left (`Release` in
+`server.rs`). A client that closed its connection is done with its address. One
+that closed it with `CLOSE_CLIENT_SUSPENDED`, or that was lost, may be back
+under the same iroh identity with its interface, and its apps' connections,
+still on that address, so the address is kept for it for up to 24 h
+(`KEPT_ADDRESS_HOLD`). Other clients get addresses that were given up, then new
+ones, and one that is kept, the oldest first, only when the pool has no other: a
+kept address never makes the server refuse a client. The mobile session suspends
+itself while unused on iOS (see [Apple-App.md](Apple-App.md#idle-suspend-ios)).
+Desktop clients take a new identity with each process, so for them this matters
+only between reconnects.
+
 The client bounds its side of the handshake with the same timeout and treats
 running out as a recoverable error, so a server that accepts a connection and
 never answers is retried rather than waited on.
@@ -821,6 +833,7 @@ VPN mode includes automatic reconnection when a connection attempt fails or the 
 - By design, the retries begin once the endpoint is up: an endpoint that cannot start (it never comes online, as with no network at start or no relay reachable) fails the start at once, on every client alike (the CLI, the Windows app's `ezvpn_start`, `MobileSession::connect`), with the startup relay probe's reason. The retry covers a server that is down or not up yet, which is what a client started at a time of its own choosing meets. A start before any network is up is left to each app's own way of coming back on: the system retries an on-demand start on Apple (see [Apple-App.md](Apple-App.md#connect-on-demand)) and the always-on start on Android, and the Windows app tries its sign-in resume again for a while (see [Windows-App.md](Windows-App.md)).
 - On Android a change of the underlying networks during a connect that is still retrying ends it and connects again on the networks as they are: the endpoint takes them at its start, and a connect afresh holds an interface with their resolvers (`EzvpnVpnService.restartConnect`).
 - The Apple app's fd-based session (`MobileSession::run`, `src/tunnel/mobile.rs`) runs the same backoff in place: it reconnects on the same endpoint, device id and utun fd, and reports progress through `ezvpn_run`'s event callback, which the extension shows as `reasserting`. If the server hands back different network settings (a restarted server re-allocated the address), the fd's interface is stale: the loop ends with `EZVPN_EVENT_RECONFIGURE` and the extension connects afresh and re-applies them. The Android service (`src/ffi_android.rs`) runs the same loop and polls its events through `state`: `reconnecting` shows as *Reconnecting…*, and `reconfigure` makes it stop the handle and connect afresh on a new interface.
+- On iOS that session is suspended while nothing uses the tunnel, and one that is lost then, or cannot be connected again, waits for the next packet instead of the backoff alone (see [Apple-App.md](Apple-App.md#idle-suspend-ios)).
 - The loop publishes its progress through `ClientStatusHandle::set_reconnecting` (failed attempts, last error, next attempt due) into the `ClientStatus` snapshot — `failed_attempts`, `last_error`, `next_attempt_secs` — which `ezvpn client status` prints on a `Reconnecting:` line while down and the Windows app reads through `ezvpn_status`.
 - When the loop ends for good — retries used up (`MaxReconnectAttemptsExceeded`, which carries the last attempt's error), a permanent error, or a lost session with `auto_reconnect` off — the CLI process exits. The Windows FFI, whose process lives on, marks the status `"stopped"` with a `stop_reason` (`ClientStatusHandle::set_stopped`) and fires the final `EZVPN_EVENT_ENDED` through `ezvpn_start`'s event callback, so the app never reads the last `"disconnected"` as a reconnect still on its way. The same callback reports `CONNECTED` and `RECONNECTING` (`ClientStatusHandle::set_events`).
 

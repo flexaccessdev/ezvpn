@@ -3,6 +3,7 @@
 
 pub mod client;
 pub mod dns_proxy;
+pub mod idle;
 pub mod offload;
 pub mod signaling;
 pub mod stream;
