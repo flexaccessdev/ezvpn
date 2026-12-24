@@ -215,8 +215,10 @@ the OS shows the tunnel as connected.
   to come online first, and is itself the first packet sent. This took 40–60 ms
   to a server a few milliseconds away; it is a few round trips, and some 3 s when
   no such path is known. Names the endpoint resolves fall back on their last
-  answer (`transport/dns.rs`), since the system's resolver may be one that only
-  the tunnel reaches.
+  answer (`transport/dns.rs`), since the system's resolver is one that only the
+  tunnel reaches when the profile sends all DNS into it (DNS servers without
+  match domains) or a full tunnel captures the network's resolver. With match
+  domains, the endpoint goes on using the network's own resolver.
 - **Address**: the server keeps it for the client (see
   [Architecture.md](Architecture.md#mutual-authentication)), so the interface
   settings still hold. If it cannot, the resume ends in the usual

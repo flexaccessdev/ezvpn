@@ -29,11 +29,18 @@ const FIRST_ANSWER_LIMIT: Duration = Duration::from_secs(10);
 /// The system's resolver, falling back on the last answer each name had.
 ///
 /// A suspended session opens its new endpoint with the tunnel's interface
-/// already in place. If the profile sends DNS into the tunnel, the system's
-/// resolver may then be one that only the tunnel reaches, and the endpoint
-/// needs an answer to bring the tunnel up. Every name it looks up was resolved
-/// before the tunnel first came up, so that answer is still at hand; the same
-/// goes for a network whose resolver has yet to come up.
+/// already in place. If the profile sends all DNS into the tunnel (DNS servers
+/// without match domains), or a full tunnel captures the network's resolver,
+/// the system's resolver is then one that only the tunnel reaches, and the
+/// endpoint needs an answer to bring the tunnel up. Every name it looks up was
+/// resolved before the tunnel first came up, so that answer is still at hand;
+/// the same goes for a network whose resolver has yet to come up.
+///
+/// Conditional forwarding does not need this: the servers for match domains
+/// are not the system's default resolver, the only one iroh reads. Nor do
+/// iroh's public fallback resolvers cover it: they are asked only once the
+/// system's have timed out, which takes longer than iroh gives a lookup, and a
+/// full tunnel captures them too.
 pub fn remembering_resolver() -> DnsResolver {
     DnsResolver::custom(RememberingResolver {
         system: DnsResolver::new(),
