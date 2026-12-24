@@ -11,7 +11,7 @@ use crate::tunnel::signaling::VPN_ALPN;
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flexaccess_iroh::endpoint::{
-    CreatedEndpoint, EndpointOptions, create_endpoint, endpoint_builder,
+    CreatedEndpoint, Discovery, EndpointOptions, create_endpoint, endpoint_builder,
 };
 use ipnet::IpNet;
 use iroh::{
@@ -87,38 +87,39 @@ pub fn secret_to_endpoint_id(secret: &SecretKey) -> EndpointId {
     secret.public()
 }
 
-/// The shared base builder with ezvpn's QUIC transport tuning for `side`.
-/// Only a server publishes its address. ezvpn runs no mDNS (the shared
+/// What ezvpn decides about its endpoints. Internet discovery is on with the
+/// default relays only, where a server publishes itself and a client, which
+/// only dials out, just looks servers up: with custom relays nothing goes to
+/// n0, and clients attach relay hints instead. ezvpn runs no mDNS (the shared
 /// crate's `mdns` feature is off).
-fn base_builder(relay_config: &RelayConfig, side: Side) -> Result<EndpointBuilder> {
-    Ok(endpoint_builder(
-        relay_config,
-        EndpointOptions {
-            transport_config: build_quic_transport_config(side)?,
-            publish_address: side == Side::Server,
-            relay_only: false,
+fn endpoint_options(
+    relay_config: &RelayConfig,
+    side: Side,
+    direct_paths: bool,
+) -> Result<EndpointOptions> {
+    Ok(EndpointOptions {
+        transport_config: build_quic_transport_config(side)?,
+        direct_paths,
+        internet_discovery: match side {
+            _ if relay_config.is_custom() => Discovery::Off,
+            Side::Server => Discovery::LookupAndPublish,
+            Side::Client => Discovery::Lookup,
         },
-    ))
+        mdns: Discovery::Off,
+    })
 }
 
 /// A server endpoint builder: persistent identity (published on the default
-/// relays) and the VPN ALPN. With `relay_only` it has no direct paths. Not the
-/// shared crate's own relay-only mode, which publishes nothing either, so that
-/// clients could not find the server on the default relays.
+/// relays) and the VPN ALPN. With `relay_only` it has no direct paths.
 fn server_builder(
     relay_config: &RelayConfig,
     secret: SecretKey,
     relay_only: bool,
 ) -> Result<EndpointBuilder> {
-    let builder = base_builder(relay_config, Side::Server)?
+    let options = endpoint_options(relay_config, Side::Server, !relay_only)?;
+    Ok(endpoint_builder(relay_config, options)
         .alpns(vec![VPN_ALPN.to_vec()])
-        .secret_key(secret);
-    Ok(if relay_only {
-        log::info!("Relay-only: no direct paths");
-        builder.clear_ip_transports()
-    } else {
-        builder
-    })
+        .secret_key(secret))
 }
 
 /// Create the VPN server's iroh endpoint with its persistent identity.
@@ -220,7 +221,8 @@ fn client_builder(
     relay_config: &RelayConfig,
     exclude_direct_paths: &[IpNet],
 ) -> Result<EndpointBuilder> {
-    let mut builder = base_builder(relay_config, Side::Client)?;
+    let options = endpoint_options(relay_config, Side::Client, true)?;
+    let mut builder = endpoint_builder(relay_config, options);
     if !exclude_direct_paths.is_empty() {
         builder = builder.path_selector(Arc::new(ExcludingPathSelector::new(
             exclude_direct_paths.to_vec(),
@@ -255,4 +257,31 @@ pub async fn close_failed_start(endpoint: Option<Endpoint>, closes: &PendingClos
         close_endpoint(endpoint, closes).await;
     }
     let _ = tokio::time::timeout(ENDPOINT_CLOSE_TIMEOUT, closes.finished()).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Custom relays turn internet discovery off, going relay-only does not,
+    /// and only a server publishes itself.
+    #[test]
+    fn internet_discovery_follows_the_relays_and_the_side() {
+        use Discovery::{Lookup, LookupAndPublish, Off};
+
+        let custom = RelayConfig::from_urls(&["https://relay.example".to_string()]).unwrap();
+        for (relays, side, expected) in [
+            (&RelayConfig::Default, Side::Server, LookupAndPublish),
+            (&RelayConfig::Default, Side::Client, Lookup),
+            (&custom, Side::Server, Off),
+            (&custom, Side::Client, Off),
+        ] {
+            for direct_paths in [true, false] {
+                let options = endpoint_options(relays, side, direct_paths).unwrap();
+                let case = format!("{relays:?} {side:?} direct_paths={direct_paths}");
+                assert_eq!(options.internet_discovery, expected, "{case}");
+                assert_eq!(options.direct_paths, direct_paths, "{case}");
+            }
+        }
+    }
 }
