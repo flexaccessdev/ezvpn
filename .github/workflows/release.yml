@@ -85,11 +85,11 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-26.04
             target: x86_64-unknown-linux-gnu
             suffix: linux-amd64
             image: manylinux_2_28_x86_64
-          - os: ubuntu-24.04-arm
+          - os: ubuntu-26.04-arm
             target: aarch64-unknown-linux-gnu
             suffix: linux-arm64
             image: manylinux_2_28_aarch64
