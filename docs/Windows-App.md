@@ -27,14 +27,10 @@ In scope:
 - **Automatic underlay bypass** — the desktop `BypassRouteManager` carves the
   few server/relay underlay addresses that overlap a routed prefix back out of
   the tunnel.
-- **Back on at sign-in** — the app remembers the profile that connected last
-  until the user disconnects it, and the MSI starts the app at every sign-in
-  to turn it back on (`ezvpn_start` again; a start that fails while the
-  network comes up is tried again for a while). The tunnel still lasts only
-  as long as the app's pipe connection, so it is up after sign-in, not before:
-  a start before sign-in would need the service to hold the profile's secrets,
-  which stay in the user's own Credential Manager vault. Details in the app
-  repo's `AGENTS.md`.
+- **Nothing starts on its own** — by design, the app runs only when the user
+  opens it and a tunnel comes up only when the user connects it. The service
+  starts at boot but runs no tunnel until the app asks for one, and the tunnel
+  lasts only as long as the app's pipe connection.
 
 Always out of scope (never part of this project):
 
